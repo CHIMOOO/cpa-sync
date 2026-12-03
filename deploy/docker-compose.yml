@@ -1,0 +1,31 @@
+# cpa-sync next to a CLIProxyAPI container.
+#
+# 1. Write the settings file once (master shown; for a follower see README):
+#      docker run --rm -v ./cpa-sync:/etc/cpa-sync ghcr.io/chimooo/cpa-sync:latest \
+#        init -mode master -out /etc/cpa-sync/config.yaml \
+#        -cpa-url http://cli-proxy-api:8317 -cpa-key '<CPA management key>' \
+#        -data-dir /var/lib/cpa-sync -listen :8320
+# 2. In CPA's config.yaml set management.allow-remote: true (cpa-sync reaches CPA
+#    over the Docker network, which CPA treats as remote), then restart CPA.
+# 3. docker compose up -d
+services:
+  cpa-sync:
+    image: ghcr.io/chimooo/cpa-sync:latest
+    container_name: cpa-sync
+    restart: unless-stopped
+    volumes:
+      - ./cpa-sync:/etc/cpa-sync
+      - cpa-sync-data:/var/lib/cpa-sync
+    ports:
+      - "8320:8320" # master only; a follower needs no published port
+    networks:
+      - cpa
+
+volumes:
+  cpa-sync-data:
+
+networks:
+  cpa:
+    # The network your CLIProxyAPI container is on, e.g. "<project>_default".
+    external: true
+    name: cli-proxy-api_default

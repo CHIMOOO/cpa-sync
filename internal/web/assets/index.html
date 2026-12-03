@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cpa-sync</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #2f6fde; --accent-ink: #fff; --ok: #12805c; --ok-bg: #e7f6ef; --err: #c4320a; --err-bg: #fdecea;
+    --warn: #a15c07; --warn-bg: #fef4e6; --chip: #eef2f8; --code: #f2f4f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --panel: #1a1f27; --text: #e6e9ef; --muted: #98a2b3; --line: #2b313c;
+      --accent: #5b8ef0; --accent-ink: #0b1020; --ok: #4cc38a; --ok-bg: #17302a; --err: #ff8266; --err-bg: #3a1d18;
+      --warn: #f0b35a; --warn-bg: #3a2c16; --chip: #252c38; --code: #222833;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; }
+  header .grow { flex: 1; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 60px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+  section > h2 { font-size: 15px; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
+  section > h2 .grow { flex: 1; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value { font-size: 20px; font-weight: 600; margin-top: 2px; word-break: break-all; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr:last-child td { border-bottom: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .badge { display: inline-block; padding: 0 8px; border-radius: 99px; font-size: 12px; line-height: 20px; white-space: nowrap; background: var(--chip); }
+  .badge.ok { background: var(--ok-bg); color: var(--ok); }
+  .badge.err { background: var(--err-bg); color: var(--err); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); }
+  .chip { display: inline-block; background: var(--chip); border-radius: 4px; padding: 0 6px; margin: 1px 3px 1px 0; font-size: 12px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .55; cursor: default; }
+  input, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  pre, code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+  pre { background: var(--code); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-top: 8px; }
+  .form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .form .full { grid-column: 1 / -1; }
+  .groups { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  .groups label { flex-direction: row; align-items: center; gap: 5px; color: var(--text); font-size: 13px; }
+  .notice { padding: 9px 12px; border-radius: 8px; margin: 8px 0; }
+  .notice.err { background: var(--err-bg); color: var(--err); }
+  .notice.ok { background: var(--ok-bg); color: var(--ok); }
+  .notice.warn { background: var(--warn-bg); color: var(--warn); }
+  .events { max-height: 340px; overflow: auto; }
+  .events div { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  .login { max-width: 360px; margin: 14vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 26px; }
+  .login h1 { font-size: 18px; margin: 0 0 4px; }
+  .login input { width: 100%; margin: 14px 0 10px; }
+  .login button { width: 100%; }
+  .hidden { display: none !important; }
+  .scroll { overflow-x: auto; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); width: min(560px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  @media (max-width: 640px) {
+    header, main { padding-left: 16px; padding-right: 16px; }
+    .form { grid-template-columns: 1fr; }
+    th.optional, td.optional { display: none; }
+    .scroll table { min-width: 560px; }
+    th { white-space: nowrap; }
+  }
+</style>
+</head>
+<body>
+<div id="login" class="login hidden">
+  <h1>cpa-sync</h1>
+  <div class="muted small">CLIProxyAPI 配置同步</div>
+  <form id="login-form">
+    <input id="password" type="password" placeholder="管理密码" autocomplete="current-password" required>
+    <button class="primary" type="submit">登录</button>
+    <div id="login-error" class="notice err hidden"></div>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <h1 id="title">cpa-sync</h1>
+    <span id="mode-badge" class="badge"></span>
+    <span class="grow"></span>
+    <span id="version" class="muted small"></span>
+    <button id="logout">退出</button>
+  </header>
+  <main>
+    <div id="flash"></div>
+    <div id="cards" class="cards"></div>
+    <div id="master-view" class="hidden">
+      <section>
+        <h2>内网节点<span class="grow"></span><button id="collect">立即读取主端 CPA</button></h2>
+        <div class="scroll"><table id="followers"></table></div>
+        <details style="margin-top:10px">
+          <summary>添加内网节点</summary>
+          <p class="small muted">在内网服务器上以 root 运行下面这行命令（把 CPA 管理密钥换成内网 CPA 的）。程序从本主端下载，内网机器不需要访问 GitHub；内网节点只向主端发起连接，不需要开放入站端口。</p>
+          <pre id="install-command"></pre>
+          <button id="copy-install">复制命令</button>
+        </details>
+      </section>
+      <section>
+        <h2>API Key<span class="grow"></span><button class="primary" id="add-key">新增 API Key</button></h2>
+        <div id="keys-error" class="notice warn hidden"></div>
+        <div class="scroll"><table id="keys"></table></div>
+        <p class="small muted">在这里或主端 CPA 面板里修改 Key、分组、订阅后，几秒内会生成新版本并同步到所有内网节点。</p>
+      </section>
+      <section>
+        <h2>版本记录</h2>
+        <div class="scroll"><table id="revisions"></table></div>
+      </section>
+    </div>
+    <div id="follower-view" class="hidden">
+      <section>
+        <h2>同步状态<span class="grow"></span><button id="preview">预览变更</button><button class="primary" id="sync-now">立即同步</button></h2>
+        <div id="outcome"></div>
+      </section>
+      <section>
+        <h2>备份</h2>
+        <p class="small muted">每次改写本机 CPA 前保存的原配置，位于数据目录的 backups/ 下。需要回退时，把对应的 yaml 用 CPA 面板的配置编辑器写回，并在 cpa-sync 配置里暂时开启 dry_run，避免被再次同步覆盖。</p>
+        <div id="backups" class="small"></div>
+      </section>
+      <section>
+        <h2>本机保留的设置</h2>
+        <p class="small muted">这些 CPA 设置使用本机自己的值，不跟随主端；「a|b」表示 CPA 新旧两种写法的同一个设置。修改见 cpa-sync 配置文件的 follower.keep_local。</p>
+        <div id="keep-local"></div>
+      </section>
+    </div>
+    <section>
+      <h2>日志</h2>
+      <div id="events" class="events small"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="key-dialog">
+  <form id="key-form" method="dialog">
+    <h3 id="key-dialog-title" style="margin-top:0">新增 API Key</h3>
+    <div class="form">
+      <label class="full" id="key-field">Key（留空自动生成）
+        <input id="key-value" autocomplete="off" placeholder="sk-...">
+      </label>
+      <label class="full">备注
+        <input id="key-label" maxlength="200" placeholder="例如：张三 / 研发部">
+      </label>
+      <label class="full">分组
+        <div id="key-groups" class="groups"></div>
+      </label>
+      <label class="full">订阅计划
+        <select id="key-plan"></select>
+      </label>
+    </div>
+    <div id="key-dialog-error" class="notice err hidden"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" id="key-cancel">取消</button>
+      <button type="submit" class="primary" id="key-save">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="secret-dialog">
+  <h3 style="margin-top:0">API Key</h3>
+  <p class="small muted">请妥善保存。需要时也可以在列表里再次复制。</p>
+  <pre id="secret-value"></pre>
+  <div class="row" style="justify-content:flex-end">
+    <button id="secret-copy">复制</button>
+    <button class="primary" id="secret-close">完成</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let status = null, keysData = null, editing = null, timer = null;
+
+async function api(method, path, body) {
+  const options = { method, headers: {}, credentials: "same-origin" };
+  if (body !== undefined) { options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body); }
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { error: text }; }
+  if (response.status === 401 && path !== "/api/admin/login") { showLogin(); throw new Error("请先登录"); }
+  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+  return data;
+}
+
+function time(value) {
+  if (!value || value.startsWith("0001")) return "—";
+  const date = new Date(value);
+  const diff = (Date.now() - date.getTime()) / 1000;
+  const rel = diff < 60 ? `${Math.max(0, Math.round(diff))} 秒前` : diff < 3600 ? `${Math.round(diff / 60)} 分钟前` : diff < 86400 ? `${Math.round(diff / 3600)} 小时前` : date.toLocaleDateString();
+  return `<span title="${esc(date.toLocaleString())}">${rel}</span>`;
+}
+
+function flash(kind, message) {
+  $("flash").innerHTML = `<div class="notice ${kind}">${esc(message)}</div>`;
+  setTimeout(() => { $("flash").innerHTML = ""; }, 6000);
+}
+
+function showLogin() {
+  clearInterval(timer);
+  $("app").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("password").focus();
+}
+
+$("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("login-error").classList.add("hidden");
+  try {
+    await api("POST", "/api/admin/login", { password: $("password").value });
+    $("password").value = "";
+    start();
+  } catch (error) {
+    $("login-error").textContent = error.message;
+    $("login-error").classList.remove("hidden");
+  }
+});
+$("logout").addEventListener("click", async () => { await api("POST", "/api/admin/logout", {}).catch(() => {}); showLogin(); });
+
+function statusBadge(value) {
+  const map = { ok: ["ok", "正常"], error: ["err", "失败"], dry_run: ["warn", "仅预览"], waiting: ["", "等待"] };
+  const [cls, text] = map[value] || ["", value || "—"];
+  return `<span class="badge ${cls}">${esc(text)}</span>`;
+}
+
+function describeChanges(changes, summary) {
+  if (!changes) return "";
+  if (changes.first) return `首个版本，${summary.api_key_count} 个 API Key`;
+  const parts = [];
+  if (changes.keys_added?.length) parts.push(`新增 Key ${changes.keys_added.map((k) => `<code>${esc(k)}</code>`).join(" ")}`);
+  if (changes.keys_removed?.length) parts.push(`删除 Key ${changes.keys_removed.map((k) => `<code>${esc(k)}</code>`).join(" ")}`);
+  const paths = (changes.config_paths || []).filter((p) => p !== "access.api-keys" && p !== "api-keys");
+  if (paths.length) parts.push(`CPA 配置 ${paths.map((p) => `<span class="chip">${esc(p)}</span>`).join("")}`);
+  if (changes.plugin_sections?.length) parts.push(`插件 ${changes.plugin_sections.map((p) => `<span class="chip">${esc(p)}</span>`).join("")}`);
+  return parts.join("；") || "内容变化";
+}
+
+function renderEvents(events) {
+  $("events").innerHTML = (events || []).map((e) => {
+    const cls = e.level === "error" ? "badge err" : e.level === "warn" ? "badge warn" : "badge";
+    return `<div><span class="muted">${esc(new Date(e.at).toLocaleString())}</span> <span class="${cls}">${esc(e.level)}</span> ${esc(e.message)}</div>`;
+  }).join("") || `<div class="muted">暂无</div>`;
+}
+
+function card(label, value, sub, tone) {
+  const style = tone === "err" ? ' style="color:var(--err)"' : tone === "ok" ? ' style="color:var(--ok)"' : tone === "warn" ? ' style="color:var(--warn)"' : "";
+  return `<div class="card"><div class="label">${esc(label)}</div><div class="value"${style}>${value}</div><div class="sub">${sub || ""}</div></div>`;
+}
+
+function renderMaster(s) {
+  $("master-view").classList.remove("hidden");
+  const latest = s.latest;
+  const online = s.followers.filter((f) => f.online).length;
+  const behind = s.followers.filter((f) => f.behind).length;
+  const plugin = s.plugin;
+  $("cards").innerHTML = [
+    card("当前版本", latest ? `#${latest.revision}` : "—", latest ? `${time(latest.created_at)} · ${latest.api_key_count} 个 Key` : "尚未读取到 CPA"),
+    card("主端 CPA", s.last_error ? "读取失败" : "正常", s.last_error ? esc(s.last_error) : `${esc(s.cpa_url)} · 每 ${esc(s.interval)} 读取，上次 ${time(s.last_collect)}`, s.last_error ? "err" : "ok"),
+    card("插件", plugin?.version ? esc(plugin.version) : (latest?.plugin_version ? esc(latest.plugin_version) : "未检测到"), latest?.plugin_note ? esc(latest.plugin_note) : esc(s.plugin_id), latest?.plugin_note ? "warn" : ""),
+    card("内网节点", `${online}/${s.followers.length} 在线`, behind ? `${behind} 个未同步到最新版本` : (s.followers.length ? "全部已是最新版本" : "还没有节点连接"), behind ? "warn" : ""),
+  ].join("");
+  $("followers").innerHTML = `<tr><th>节点</th><th>状态</th><th>已同步版本</th><th class="optional">插件</th><th>最后联系</th><th>说明</th><th></th></tr>` +
+    (s.followers.map((f) => `<tr>
+      <td><b>${esc(f.node)}</b><div class="small muted">${esc(f.remote_addr)}</div></td>
+      <td>${statusBadge(f.status)} ${f.online ? "" : '<span class="badge err">离线</span>'}</td>
+      <td>#${esc(f.applied_revision)} ${f.behind ? '<span class="badge warn">未最新</span>' : ""}</td>
+      <td class="optional small">${esc(f.plugin_version || "—")}</td>
+      <td>${time(f.last_seen)}</td>
+      <td class="small">${esc(f.message || "")}${(f.warnings || []).map((w) => `<div class="muted">⚠ ${esc(w)}</div>`).join("")}</td>
+      <td><button class="danger small" data-forget="${esc(f.node)}">移除</button></td></tr>`).join("") ||
+      `<tr><td colspan="7" class="muted">还没有内网节点。展开下面的「添加内网节点」获取安装命令。</td></tr>`);
+  $("install-command").textContent = s.install_command;
+  $("revisions").innerHTML = `<tr><th>版本</th><th>时间</th><th>Key</th><th>变化</th></tr>` + (s.revisions || []).map((r) =>
+    `<tr><td>#${esc(r.revision)}</td><td>${time(r.created_at)}</td><td>${esc(r.api_key_count)}</td><td class="small">${describeChanges(r.changes, r)}${r.plugin_note ? `<div class="muted">${esc(r.plugin_note)}</div>` : ""}</td></tr>`).join("");
+  document.querySelectorAll("[data-forget]").forEach((button) => button.addEventListener("click", async () => {
+    if (!confirm(`从列表移除节点 ${button.dataset.forget}？节点仍在运行的话会重新出现。`)) return;
+    await api("POST", "/api/admin/followers/forget", { node: button.dataset.forget });
+    refresh();
+  }));
+}
+
+function renderFollower(s) {
+  $("follower-view").classList.remove("hidden");
+  const latest = s.latest, last = s.last;
+  const upToDate = latest && s.applied_revision === latest.revision && last?.status === "ok";
+  $("cards").innerHTML = [
+    card("主端连接", s.poll_error ? "连接失败" : "正常", s.poll_error ? esc(s.poll_error) : `${esc(s.master_url)} · ${time(s.last_poll)}`, s.poll_error ? "err" : "ok"),
+    card("已同步版本", `#${esc(s.applied_revision || 0)}`, latest ? `主端最新 #${esc(latest.revision)}（${time(latest.created_at)}）` : "还没有收到主端版本", upToDate ? "ok" : (latest ? "warn" : "")),
+    card("上次同步", last ? statusBadge(last.status) : "—", last ? `${esc(last.reason)} · ${time(last.at)}` : "", last?.status === "error" ? "err" : ""),
+    card("模式", s.dry_run ? "仅预览" : "自动同步", [s.sync_cpa_config ? "CPA 配置" : "", s.sync_plugin ? "插件配置" : ""].filter(Boolean).join(" + ") + ` · 每 ${esc(s.recheck_interval)} 校验`, s.dry_run ? "warn" : ""),
+  ].join("");
+  const outcome = (o, title) => !o ? "" : `<h3 style="font-size:14px;margin:6px 0">${esc(title)} #${esc(o.revision)} ${statusBadge(o.status)} <span class="muted small">${time(o.at)}</span></h3>
+    <div>${esc(o.message)}</div>
+    ${o.config_paths?.length ? `<div class="small">CPA 配置：${o.config_paths.map((p) => `<span class="chip">${esc(p)}</span>`).join("")}</div>` : ""}
+    ${o.plugin_sections?.length ? `<div class="small">插件：${o.plugin_sections.map((p) => `<span class="chip">${esc(p)}</span>`).join("")}</div>` : ""}
+    ${(o.warnings || []).map((w) => `<div class="notice warn small">${esc(w)}</div>`).join("")}`;
+  $("outcome").innerHTML = (outcome(last, "上次同步") || '<div class="muted">尚未同步</div>') + outcome(s.preview, "预览");
+  $("backups").innerHTML = (s.backups || []).slice(0, 20).map((b) => `<div><code>${esc(b)}</code></div>`).join("") || '<span class="muted">暂无</span>';
+  $("keep-local").innerHTML = (s.keep_local || []).map((k) => `<span class="chip">${esc(k)}</span>`).join("");
+}
+
+async function loadKeys() {
+  try {
+    keysData = await api("GET", "/api/admin/keys");
+  } catch (error) {
+    $("keys-error").textContent = error.message;
+    $("keys-error").classList.remove("hidden");
+    return;
+  }
+  const groupName = new Map((keysData.groups || []).map((g) => [g.id, g.name]));
+  $("keys-error").classList.toggle("hidden", !keysData.plugin_error);
+  $("keys-error").textContent = keysData.plugin_error ? `读取插件失败，分组、订阅和备注不可用：${keysData.plugin_error}` : "";
+  $("keys").innerHTML = `<tr><th>Key</th><th>备注</th><th>分组</th><th class="optional">订阅</th><th></th></tr>` +
+    (keysData.keys.map((k) => `<tr>
+      <td><code>${esc(k.preview)}</code></td>
+      <td>${esc(k.label || "")}</td>
+      <td>${(k.group_ids || []).map((id) => `<span class="chip">${esc(groupName.get(id) || id)}</span>`).join("") || '<span class="muted">—</span>'}</td>
+      <td class="optional">${esc(k.plan_name || "—")}</td>
+      <td class="row" style="justify-content:flex-end">
+        <button data-reveal="${esc(k.scope)}">复制</button>
+        <button data-edit="${esc(k.scope)}">编辑</button>
+        <button class="danger" data-delete="${esc(k.scope)}" data-preview="${esc(k.preview)}">删除</button>
+      </td></tr>`).join("") || `<tr><td colspan="5" class="muted">CPA 里还没有 API Key</td></tr>`);
+  document.querySelectorAll("[data-reveal]").forEach((b) => b.addEventListener("click", () => reveal(b.dataset.reveal)));
+  document.querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => openKeyDialog(keysData.keys.find((k) => k.scope === b.dataset.edit))));
+  document.querySelectorAll("[data-delete]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm(`删除 API Key ${b.dataset.preview}？会同时从所有内网节点删除，使用它的客户端将无法访问。`)) return;
+    try { await api("DELETE", "/api/admin/keys", { scope: b.dataset.delete }); flash("ok", "已删除，正在同步到内网节点"); refresh(); loadKeys(); }
+    catch (error) { flash("err", error.message); }
+  }));
+}
+
+async function reveal(scope) {
+  try {
+    const { key } = await api("POST", "/api/admin/keys/reveal", { scope });
+    await navigator.clipboard.writeText(key).then(() => flash("ok", "已复制到剪贴板"), () => showSecret(key));
+  } catch (error) { flash("err", error.message); }
+}
+
+function showSecret(key) {
+  $("secret-value").textContent = key;
+  $("secret-dialog").showModal();
+}
+$("secret-close").addEventListener("click", () => $("secret-dialog").close());
+$("secret-copy").addEventListener("click", () => navigator.clipboard.writeText($("secret-value").textContent).then(() => flash("ok", "已复制")));
+
+function openKeyDialog(key) {
+  editing = key || null;
+  $("key-dialog-title").textContent = key ? `编辑 ${key.preview}` : "新增 API Key";
+  $("key-field").classList.toggle("hidden", !!key);
+  $("key-value").value = "";
+  $("key-label").value = key?.label || "";
+  const selected = new Set(key?.group_ids || []);
+  $("key-groups").innerHTML = (keysData?.groups || []).map((g) =>
+    `<label><input type="checkbox" value="${esc(g.id)}" ${selected.has(g.id) ? "checked" : ""}>${esc(g.name)}${g.disabled ? ' <span class="muted">(已停用)</span>' : ""}</label>`).join("") ||
+    '<span class="muted">插件里还没有分组</span>';
+  $("key-plan").innerHTML = `<option value="">不绑定</option>` + (keysData?.plans || []).map((p) =>
+    `<option value="${esc(p.id)}" ${key?.plan_id === p.id ? "selected" : ""}>${esc(p.name || p.id)}</option>`).join("");
+  $("key-dialog-error").classList.add("hidden");
+  $("key-dialog").showModal();
+}
+$("add-key").addEventListener("click", () => openKeyDialog(null));
+$("key-cancel").addEventListener("click", () => $("key-dialog").close());
+$("key-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const body = {
+    label: $("key-label").value.trim(),
+    plan_id: $("key-plan").value,
+  };
+  if (keysData?.groups?.length) body.group_ids = [...$("key-groups").querySelectorAll("input:checked")].map((input) => input.value);
+  $("key-save").disabled = true;
+  try {
+    if (editing) {
+      await api("PATCH", "/api/admin/keys", { scope: editing.scope, ...body });
+      $("key-dialog").close();
+      flash("ok", "已保存，正在同步到内网节点");
+    } else {
+      const result = await api("POST", "/api/admin/keys", { key: $("key-value").value.trim(), ...body });
+      $("key-dialog").close();
+      showSecret(result.key);
+      if (result.warnings?.length) flash("warn", result.warnings.join("；"));
+    }
+    refresh(); loadKeys();
+  } catch (error) {
+    $("key-dialog-error").textContent = error.message;
+    $("key-dialog-error").classList.remove("hidden");
+  } finally {
+    $("key-save").disabled = false;
+  }
+});
+
+$("collect").addEventListener("click", async (event) => {
+  event.target.disabled = true;
+  try { const r = await api("POST", "/api/admin/collect", {}); flash("ok", r.changed ? "已生成新版本" : "没有变化"); refresh(); }
+  catch (error) { flash("err", error.message); }
+  finally { event.target.disabled = false; }
+});
+$("copy-install").addEventListener("click", () => navigator.clipboard.writeText($("install-command").textContent).then(() => flash("ok", "已复制")));
+$("sync-now").addEventListener("click", async (event) => {
+  event.target.disabled = true;
+  try { const r = await api("POST", "/api/admin/sync", {}); flash(r.status === "error" ? "err" : "ok", r.message); refresh(); }
+  catch (error) { flash("err", error.message); }
+  finally { event.target.disabled = false; }
+});
+$("preview").addEventListener("click", async (event) => {
+  event.target.disabled = true;
+  try { await api("POST", "/api/admin/preview", {}); refresh(); }
+  catch (error) { flash("err", error.message); }
+  finally { event.target.disabled = false; }
+});
+
+async function refresh() {
+  try { status = await api("GET", "/api/admin/status"); } catch { return; }
+  const master = status.mode === "master";
+  $("title").textContent = `cpa-sync · ${status.node}`;
+  document.title = `cpa-sync · ${status.node}`;
+  $("mode-badge").textContent = master ? "主端" : "被同步端";
+  $("version").textContent = status.version;
+  if (master) renderMaster(status); else renderFollower(status);
+  renderEvents(status.events);
+}
+
+async function start() {
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  await refresh();
+  if (status?.mode === "master") loadKeys();
+  clearInterval(timer);
+  timer = setInterval(refresh, 5000);
+}
+
+api("GET", "/api/admin/status").then(start).catch(() => {});
+</script>
+</body>
+</html>
