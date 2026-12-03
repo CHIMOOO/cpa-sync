@@ -35,6 +35,7 @@ type pluginPlan struct {
 
 type keyRow struct {
 	Scope            string   `json:"scope"`
+	Key              string   `json:"key"`
 	Preview          string   `json:"preview"`
 	Label            string   `json:"label"`
 	PlanID           string   `json:"plan_id"`
@@ -95,7 +96,7 @@ func (m *Master) listKeys(w http.ResponseWriter, r *http.Request) {
 	rows := make([]keyRow, 0, len(keys))
 	for _, key := range keys {
 		scope := syncapi.CallerScope(key)
-		row := keyRow{Scope: scope, Preview: syncapi.PreviewKey(key), GroupIDs: []string{}}
+		row := keyRow{Scope: scope, Key: key, Preview: syncapi.PreviewKey(key), GroupIDs: []string{}}
 		if info, ok := plugin[scope]; ok {
 			row.Label, row.PlanID, row.PlanName, row.ConcurrencyLimit = info.Label, info.PlanID, info.PlanName, info.ConcurrencyLimit
 			if info.GroupIDs != nil {

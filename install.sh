@@ -2,19 +2,22 @@
 # cpa-sync installer for Linux with systemd.
 #
 # Master (the public server whose CPA is the source of truth):
-#   curl -fsSL https://raw.githubusercontent.com/CHIMOOO/cpa-sync/main/install.sh | sudo bash -s -- master --cpa-key '<CPA management key>'
+#   curl -fsSL https://raw.githubusercontent.com/CHIMOOO/cpa-sync/main/install.sh | sudo bash -s -- master
 #
 # Follower (copy the exact command from the master's page; it downloads from the master,
 # so the intranet server does not need GitHub):
-#   curl -fsSL http://<master>:8320/install.sh | sudo bash -s -- follower --master http://<master>:8320 --secret '<sync secret>' --cpa-key '<CPA management key>'
+#   curl -fsSL http://<master>:8320/install.sh | sudo bash -s -- follower --master http://<master>:8320 --secret '<sync secret>'
+#
+# The CPA address and management key can be filled in on the web page after
+# installing; the installer prints the page's address and login password.
 #
 # Options:
 #   --cpa-url URL         this server's CLIProxyAPI (default http://127.0.0.1:8317)
-#   --cpa-key KEY         this server's CPA management key, in plaintext
+#   --cpa-key KEY         this server's CPA management key, in plaintext (optional)
 #   --master URL          follower: the master's URL
 #   --secret SECRET       follower: the master's sync secret
 #   --name NAME           node name (default: host name)
-#   --listen ADDR         listen address (master :8320, follower 127.0.0.1:8320)
+#   --listen ADDR         listen address (default :8320)
 #   --public-url URL      master: URL followers use, shown in the follower command
 #   --admin-password PW   web page password (generated when omitted)
 #   --version vX.Y.Z      release to install from GitHub (default: latest)
@@ -79,18 +82,6 @@ if [ "$UNINSTALL" -eq 1 ]; then
   exit 0
 fi
 
-ask() { # ask VAR "prompt" [secret]
-  local __var="$1" __prompt="$2" __value=""
-  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    if [ "${3:-}" = "secret" ]; then
-      printf '%s' "$__prompt" > /dev/tty; IFS= read -rs __value < /dev/tty; echo > /dev/tty
-    else
-      printf '%s' "$__prompt" > /dev/tty; IFS= read -r __value < /dev/tty
-    fi
-  fi
-  printf -v "$__var" '%s' "$__value"
-}
-
 case "$(uname -s)" in
   Linux) OS=linux ;;
   *) die "只支持 Linux，当前系统 $(uname -s)" ;;
@@ -145,8 +136,6 @@ mkdir -p "$CONF_DIR" "$DATA_DIR"
 WROTE_CONFIG=0
 if [ ! -f "$CONF" ] || [ "$RECONFIGURE" -eq 1 ]; then
   [ -n "$MODE" ] || die "首次安装需要指定 master 或 follower"
-  if [ -z "$CPA_KEY" ]; then ask CPA_KEY "本机 CPA 的管理密钥（management secret-key 明文）：" secret; fi
-  [ -n "$CPA_KEY" ] || die "缺少 --cpa-key"
   if [ "$MODE" = "follower" ]; then
     [ -n "$MASTER" ] || die "follower 需要 --master"
     [ -n "$SECRET" ] || die "follower 需要 --secret（在主端页面上复制）"
@@ -195,16 +184,90 @@ fi
 sleep 1
 systemctl is-active --quiet cpa-sync || { journalctl -u cpa-sync -n 30 --no-pager || true; die "服务没有启动成功，见上面的日志"; }
 
-echo
-info "cpa-sync 已运行（systemctl status cpa-sync / journalctl -u cpa-sync -f）"
-if [ "$WROTE_CONFIG" -eq 1 ]; then
-  cat "$TMP/init.txt" | grep -v '^wrote ' || true
-  listen="$(grep -E '^listen:' "$CONF" | head -1 | sed -E 's/^listen: *"?([^" #]*)"?.*/\1/')"
-  port="${listen##*:}"
-  if [ "$MODE" = "master" ]; then
-    echo "管理页面：http://<本机公网地址>:$port/  （建议用 HTTPS 反向代理，见 README）"
-    echo "登录后在页面上复制「添加内网节点」的一行命令，到内网服务器上运行。"
-  else
-    echo "管理页面：http://$listen/ （默认只监听本机；ssh -L $port:127.0.0.1:$port 后在浏览器打开）"
-  fi
+declare -A INFO=()
+while IFS='=' read -r key value; do
+  [ -n "$key" ] && INFO["$key"]="$value"
+done < <("$BIN" info -config "$CONF" 2>/dev/null || true)
+MODE="${INFO[mode]:-$MODE}"
+listen="${INFO[listen]:-:8320}"
+port="${listen##*:}"
+host="${listen%:*}"
+scheme=http
+[ "${INFO[tls]:-false}" = "true" ] && scheme=https
+
+# Addresses of this machine: its global IPv4 addresses (container bridges
+# skipped) and, for the master, the address the internet sees.
+local_ips=()
+if command -v ip >/dev/null; then
+  while read -r ifname addr; do
+    case "$ifname" in docker*|br-*|veth*|virbr*|cni*|flannel*|cali*|tun*|tailscale*|lo) continue ;; esac
+    local_ips+=("${addr%/*}")
+  done < <(ip -4 -o addr show scope global 2>/dev/null | awk '{print $2, $4}')
 fi
+if [ "${#local_ips[@]}" -eq 0 ] && command -v hostname >/dev/null; then
+  for addr in $(hostname -I 2>/dev/null); do
+    case "$addr" in *:*) ;; *) local_ips+=("$addr") ;; esac
+  done
+fi
+public_ip=""
+if [ "$MODE" = "master" ]; then
+  for service in https://api.ipify.org https://ifconfig.me/ip https://ipv4.icanhazip.com; do
+    if command -v curl >/dev/null; then
+      candidate="$(curl -4fsS --max-time 4 "$service" 2>/dev/null | tr -d '[:space:]' || true)"
+    else
+      candidate="$(wget -4qO- --timeout=4 "$service" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    if [[ "$candidate" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then public_ip="$candidate"; break; fi
+  done
+fi
+
+urls=()
+if [ "$host" = "127.0.0.1" ] || [ "$host" = "localhost" ]; then
+  urls+=("$scheme://127.0.0.1:$port/   （只监听本机）")
+elif [ -n "$host" ] && [ "$host" != "0.0.0.0" ] && [ "$host" != "::" ] && [ "$host" != "[::]" ]; then
+  urls+=("$scheme://$host:$port/")
+else
+  [ -n "${INFO[public_url]:-}" ] && urls+=("${INFO[public_url]}/   （配置的公网地址）")
+  if [ -n "$public_ip" ]; then
+    urls+=("$scheme://$public_ip:$port/   （公网 IP）")
+  fi
+  for addr in ${local_ips[@]+"${local_ips[@]}"}; do
+    [ "$addr" = "$public_ip" ] && continue
+    urls+=("$scheme://$addr:$port/   （本机网卡）")
+  done
+  [ "${#urls[@]}" -eq 0 ] && urls+=("$scheme://<这台服务器的 IP>:$port/")
+fi
+
+line="=================================================================="
+echo
+echo "$line"
+if [ "$MODE" = "master" ]; then
+  echo " cpa-sync 主端已运行（$("$BIN" version)）"
+else
+  echo " cpa-sync 内网节点已运行（$("$BIN" version)），主端 ${INFO[master_url]:-$MASTER}"
+fi
+echo
+echo " 管理页面："
+for url in "${urls[@]}"; do echo "   $url"; done
+echo
+echo " 登录密码：${INFO[admin_password]:-（读不到，见 $CONF 的 admin_password）}"
+echo "           这是 cpa-sync 自己的密码，不是 CPA 的管理密钥；可以登录后在「设置」里修改"
+echo
+if [ "${INFO[cpa_configured]:-false}" = "true" ]; then
+  echo " 本机 CPA：${INFO[cpa_url]:-}（已填写管理密钥）"
+else
+  echo " 本机 CPA：还没有填写管理密钥。登录页面后在「设置」里填写 CPA 地址和管理密钥。"
+fi
+if [ "$MODE" = "master" ]; then
+  echo
+  echo " 下一步：在「概览」展开「添加内网节点」，复制命令到内网服务器上运行。"
+  [ "$scheme" = "http" ] && echo " 建议给主端套一层 HTTPS（见 README），否则登录密码会明文经过公网。"
+fi
+if [ "$host" = "127.0.0.1" ] || [ "$host" = "localhost" ]; then
+  echo
+  echo " 页面只监听本机：ssh -L $port:127.0.0.1:$port 这台服务器 后在浏览器打开，"
+  echo " 或把 $CONF 里的 listen 改成 \":$port\" 后 systemctl restart cpa-sync。"
+fi
+echo
+echo " 服务：systemctl status cpa-sync    日志：journalctl -u cpa-sync -f"
+echo "$line"

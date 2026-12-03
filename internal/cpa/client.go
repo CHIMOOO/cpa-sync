@@ -12,11 +12,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 // ErrPluginSyncUnsupported means the plugin is missing, disabled or older than
 // the version that added /sync/export and /sync/import.
+// ErrNotConfigured means the CPA address or management key is still empty.
+var ErrNotConfigured = errors.New("还没有填写本机 CPA 的地址和管理密钥：登录页面后在「设置」里填写")
+
 var ErrPluginSyncUnsupported = errors.New("the cpa-team-manager plugin on this CPA has no configuration sync routes; install a version that provides /sync/export and /sync/import and enable it")
 
 type HTTPError struct {
@@ -24,6 +28,47 @@ type HTTPError struct {
 	Path   string
 	Status int
 	Body   string
+}
+
+// Message is the error text CPA or the plugin returned, without the request line.
+func (e *HTTPError) Message() string {
+	body := strings.TrimSpace(e.Body)
+	var parsed struct {
+		Error   any    `json:"error"`
+		Message any    `json:"message"`
+		Text    string `json:"text"`
+	}
+	if json.Unmarshal([]byte(body), &parsed) == nil {
+		text := func(value any) string {
+			switch typed := value.(type) {
+			case string:
+				return typed
+			case map[string]any:
+				for _, field := range []string{"text", "message"} {
+					if s, ok := typed[field].(string); ok && s != "" {
+						return s
+					}
+				}
+			}
+			return ""
+		}
+		if message := text(parsed.Message); message != "" {
+			return message
+		}
+		if message := text(parsed.Error); message != "" {
+			return message
+		}
+		if parsed.Text != "" {
+			return parsed.Text
+		}
+	}
+	if len(body) > 300 {
+		body = body[:300] + "…"
+	}
+	if body == "" {
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+	return body
 }
 
 func (e *HTTPError) Error() string {
@@ -52,27 +97,50 @@ func (e *HTTPError) Error() string {
 	hint := ""
 	switch e.Status {
 	case http.StatusUnauthorized:
-		hint = " (check cpa.management_key)"
+		hint = "（管理密钥不对，请在「设置」里重新填写）"
 	case http.StatusForbidden:
-		hint = " (CPA refuses remote management: run cpa-sync on the same host, or set management.allow-remote: true)"
+		hint = "（CPA 拒绝远程管理：把 cpa-sync 装在 CPA 同一台机器上，或在 CPA 配置里设 management.allow-remote: true）"
+	case http.StatusNotFound:
+		if strings.HasPrefix(e.Path, "/v0/management/") && !strings.Contains(e.Path, "/plugins/") {
+			hint = "（这个地址不是 CPA，或 CPA 没有开启管理接口：确认 CPA 地址，并在 CPA 配置里设置管理密钥）"
+		}
 	}
 	return fmt.Sprintf("CPA %s %s: HTTP %d%s: %s", e.Method, e.Path, e.Status, hint, body)
 }
 
 type Client struct {
-	BaseURL  string
-	Key      string
 	PluginID string
 	HTTP     *http.Client
+
+	mu      sync.RWMutex
+	baseURL string
+	key     string
 }
 
 func New(baseURL, key, pluginID string, timeout time.Duration) *Client {
-	return &Client{
-		BaseURL:  strings.TrimRight(baseURL, "/"),
-		Key:      key,
-		PluginID: pluginID,
-		HTTP:     &http.Client{Timeout: timeout},
-	}
+	c := &Client{PluginID: pluginID, HTTP: &http.Client{Timeout: timeout}}
+	c.SetEndpoint(baseURL, key)
+	return c
+}
+
+// SetEndpoint switches to another CPA address or management key; requests
+// already running finish against the old one.
+func (c *Client) SetEndpoint(baseURL, key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.baseURL, c.key = strings.TrimRight(strings.TrimSpace(baseURL), "/"), strings.TrimSpace(key)
+}
+
+func (c *Client) Endpoint() (baseURL, key string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL, c.key
+}
+
+// Configured reports whether both the address and the management key are set.
+func (c *Client) Configured() bool {
+	baseURL, key := c.Endpoint()
+	return baseURL != "" && key != ""
 }
 
 func (c *Client) pluginPath(suffix string) string {
@@ -80,15 +148,19 @@ func (c *Client) pluginPath(suffix string) string {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, contentType string) ([]byte, http.Header, error) {
+	baseURL, key := c.Endpoint()
+	if baseURL == "" || key == "" {
+		return nil, nil, ErrNotConfigured
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Key)
+	req.Header.Set("Authorization", "Bearer "+key)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -300,6 +372,21 @@ func (c *Client) PluginBindPlan(ctx context.Context, scope, planID string) error
 		return c.doJSON(ctx, http.MethodPost, c.pluginPath("/keys/unbind"), map[string]any{"scope": scope}, nil)
 	}
 	return c.doJSON(ctx, http.MethodPost, c.pluginPath("/keys/bind"), map[string]any{"scope": scope, "plan_id": planID}, nil)
+}
+
+// PluginDo calls one of the plugin's management routes and returns its raw
+// JSON response.
+func (c *Client) PluginDo(ctx context.Context, method, suffix string, query url.Values, body []byte) ([]byte, error) {
+	path := c.pluginPath(suffix)
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	contentType := ""
+	if body != nil {
+		contentType = "application/json"
+	}
+	raw, _, err := c.do(ctx, method, path, body, contentType)
+	return raw, err
 }
 
 // PluginGet reads one of the plugin's management routes.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -53,10 +54,25 @@ type Config struct {
 	TLS        TLS    `yaml:"tls"`
 
 	CPA      CPA      `yaml:"cpa"`
+	Share    Share    `yaml:"share"`
 	Master   Master   `yaml:"master"`
 	Follower Follower `yaml:"follower"`
 
 	path string
+	// mu guards the settings the web page can change while running:
+	// AdminPassword, CPA.BaseURL, CPA.ManagementKey and Share.
+	mu sync.RWMutex
+}
+
+// Share is what the master's page shows next to the API keys and copies to
+// the people who use them. It is not synced to followers.
+type Share struct {
+	// SiteURL is the address users call, e.g. https://ai.example.com.
+	SiteURL string `yaml:"site_url" json:"site_url"`
+	// StatsURL is a usage page such as CPA Usage Keeper where users look up
+	// their own key; StatsPassword is its admin password, for the admin only.
+	StatsURL      string `yaml:"stats_url" json:"stats_url"`
+	StatsPassword string `yaml:"stats_password" json:"stats_password"`
 }
 
 type TLS struct {
@@ -170,11 +186,7 @@ func (c *Config) applyDefaults() {
 		}
 	}
 	if c.Listen == "" {
-		if c.Mode == ModeMaster {
-			c.Listen = ":8320"
-		} else {
-			c.Listen = "127.0.0.1:8320"
-		}
+		c.Listen = ":8320"
 	}
 	if c.DataDir == "" {
 		c.DataDir = "data"
@@ -232,11 +244,8 @@ func (c *Config) Validate() error {
 	if len(strings.TrimSpace(c.AdminPassword)) < 8 {
 		problems = append(problems, "admin_password 至少 8 个字符")
 	}
-	if strings.TrimSpace(c.CPA.ManagementKey) == "" {
-		problems = append(problems, "缺少 cpa.management_key（本机 CPA 的管理密钥明文）")
-	}
-	if u, err := url.Parse(c.CPA.BaseURL); err != nil || u.Scheme == "" || u.Host == "" {
-		problems = append(problems, "cpa.base_url 必须是 http(s) 地址")
+	if err := CheckURL(c.CPA.BaseURL); err != nil {
+		problems = append(problems, "cpa.base_url "+err.Error())
 	}
 	if c.Mode == ModeFollower {
 		if u, err := url.Parse(c.Follower.MasterURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -250,6 +259,137 @@ func (c *Config) Validate() error {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// CheckURL accepts an http(s) address with a host.
+func CheckURL(value string) error {
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("必须是 http:// 或 https:// 开头的地址")
+	}
+	return nil
+}
+
+// CPAEndpoint returns this server's CPA address and management key.
+func (c *Config) CPAEndpoint() (baseURL, key string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.CPA.BaseURL, c.CPA.ManagementKey
+}
+
+func (c *Config) Password() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AdminPassword
+}
+
+func (c *Config) ShareSettings() Share {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Share
+}
+
+// Changes are the settings the web page can edit. Nil fields stay as they are.
+type Changes struct {
+	CPAURL        *string
+	CPAKey        *string
+	AdminPassword *string
+	Share         *Share
+}
+
+// Apply validates changes, writes them into the settings file (keeping its
+// comments) and then into the running configuration.
+func (c *Config) Apply(changes Changes) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cpaURL, cpaKey, password, share := c.CPA.BaseURL, c.CPA.ManagementKey, c.AdminPassword, c.Share
+	type edit struct {
+		path  []string
+		value string
+	}
+	var edits []edit
+	if changes.CPAURL != nil {
+		cpaURL = strings.TrimRight(strings.TrimSpace(*changes.CPAURL), "/")
+		if err := CheckURL(cpaURL); err != nil {
+			return errors.New("CPA 地址" + err.Error())
+		}
+		edits = append(edits, edit{[]string{"cpa", "base_url"}, cpaURL})
+	}
+	if changes.CPAKey != nil {
+		cpaKey = strings.TrimSpace(*changes.CPAKey)
+		edits = append(edits, edit{[]string{"cpa", "management_key"}, cpaKey})
+	}
+	if changes.AdminPassword != nil {
+		password = *changes.AdminPassword
+		if len(strings.TrimSpace(password)) < 8 {
+			return errors.New("登录密码至少 8 个字符")
+		}
+		edits = append(edits, edit{[]string{"admin_password"}, password})
+	}
+	if changes.Share != nil {
+		share = Share{
+			SiteURL:       strings.TrimRight(strings.TrimSpace(changes.Share.SiteURL), "/"),
+			StatsURL:      strings.TrimSpace(changes.Share.StatsURL),
+			StatsPassword: strings.TrimSpace(changes.Share.StatsPassword),
+		}
+		for _, value := range []string{share.SiteURL, share.StatsURL} {
+			if value != "" {
+				if err := CheckURL(value); err != nil {
+					return errors.New(value + " " + err.Error())
+				}
+			}
+		}
+		edits = append(edits,
+			edit{[]string{"share", "site_url"}, share.SiteURL},
+			edit{[]string{"share", "stats_url"}, share.StatsURL},
+			edit{[]string{"share", "stats_password"}, share.StatsPassword})
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	if c.path != "" {
+		raw, err := os.ReadFile(c.path)
+		if err != nil {
+			return err
+		}
+		root, err := yamlx.Parse(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.path, err)
+		}
+		for _, e := range edits {
+			yamlx.Set(root, e.path, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: e.value, Style: yaml.DoubleQuotedStyle})
+		}
+		out, err := yamlx.Encode(root)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(c.path, out); err != nil {
+			return fmt.Errorf("写入配置文件 %s 失败（这个文件需要能被 cpa-sync 写入）：%w", c.path, err)
+		}
+	}
+	c.CPA.BaseURL, c.CPA.ManagementKey, c.AdminPassword, c.Share = cpaURL, cpaKey, password, share
+	return nil
+}
+
+// writeFile replaces path atomically and keeps it private.
+func writeFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func (c *Config) StripRules() []yamlx.Rule     { return rules(c.Master.Strip) }
@@ -282,6 +422,9 @@ type InitOptions struct {
 	AdminPassword string
 	PublicURL     string
 	DataDir       string
+	SiteURL       string
+	StatsURL      string
+	StatsPassword string
 }
 
 // Render writes a commented settings file. Empty secrets are generated.
@@ -296,11 +439,7 @@ func Render(opts InitOptions) (string, InitOptions) {
 		opts.CPAURL = "http://127.0.0.1:8317"
 	}
 	if opts.Listen == "" {
-		if opts.Mode == ModeMaster {
-			opts.Listen = ":8320"
-		} else {
-			opts.Listen = "127.0.0.1:8320"
-		}
+		opts.Listen = ":8320"
 	}
 	q := func(value string) string {
 		out, _ := yaml.Marshal(value)
@@ -319,9 +458,11 @@ func Render(opts InitOptions) (string, InitOptions) {
 	fmt.Fprintf(&b, "admin_password: %s # web page login\n", q(opts.AdminPassword))
 	fmt.Fprintf(&b, "sync_secret: %s # identical on the master and every follower\n", q(opts.SyncSecret))
 	fmt.Fprintf(&b, "\n# Serve HTTPS directly. Alternatively put the master behind Caddy or nginx.\ntls:\n  cert: \"\"\n  key: \"\"\n")
-	fmt.Fprintf(&b, "\ncpa:\n  base_url: %s # this server's CLIProxyAPI\n  management_key: %s # plaintext management key\n  plugin_id: %s\n  timeout: 60s\n",
+	fmt.Fprintf(&b, "\n# This server's CLIProxyAPI. Both may stay empty and be filled in on the web page.\ncpa:\n  base_url: %s\n  management_key: %s # plaintext management key\n  plugin_id: %s\n  timeout: 60s\n",
 		q(opts.CPAURL), q(opts.CPAKey), DefaultPluginID)
 	if opts.Mode == ModeMaster {
+		fmt.Fprintf(&b, "\n# Shown on the API Key page and copied to the people using a key.\nshare:\n  site_url: %s # the address users call\n  stats_url: %s # usage page, e.g. CPA Usage Keeper\n  stats_password: %s # the usage page's admin password, for you only\n",
+			q(opts.SiteURL), q(opts.StatsURL), q(opts.StatsPassword))
 		fmt.Fprintf(&b, "\nmaster:\n  collect_interval: 15s # how often the local CPA is read\n  keep_revisions: 200\n  public_url: %s # how followers reach this master, shown in the install command\n", q(opts.PublicURL))
 		fmt.Fprintf(&b, "  # Settings removed before followers receive the configuration.\n  strip:\n")
 		for _, rule := range DefaultStrip {

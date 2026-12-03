@@ -44,28 +44,31 @@
 ### 1. 公网服务器：安装主端
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/CHIMOOO/cpa-sync/main/install.sh | sudo bash -s -- master --cpa-key '<本机 CPA 管理密钥>'
+curl -fsSL https://raw.githubusercontent.com/CHIMOOO/cpa-sync/main/install.sh | sudo bash -s -- master
 ```
 
-脚本会下载程序到 `/usr/local/bin/cpa-sync`，生成 `/etc/cpa-sync/config.yaml`（随机生成管理密码和 `sync_secret`），注册并启动 systemd 服务 `cpa-sync`，最后打印管理密码。
+脚本会下载程序到 `/usr/local/bin/cpa-sync`，生成 `/etc/cpa-sync/config.yaml`（随机生成登录密码和 `sync_secret`），注册并启动 systemd 服务 `cpa-sync`，最后打印管理页面的地址（公网 IP 和本机网卡地址）和**登录密码**。
 
-打开 `http://<公网地址>:8320/`，用打印出来的密码登录。**建议用 Caddy / nginx 加 HTTPS**（见下文），或者在配置里填写 `tls.cert` / `tls.key`。
+用打印出来的地址和登录密码打开页面（登录密码是 cpa-sync 自己的，不是 CPA 的管理密钥），第一次会停在「设置」：填写本机 CPA 的地址和管理密钥（登录 CPA 管理面板用的密码），点「测试并保存」。也可以安装时就加 `--cpa-key '<CPA 管理密钥>'` 一次填好。
+
+**建议用 Caddy / nginx 加 HTTPS**（见下文），或者在配置里填写 `tls.cert` / `tls.key`。
 
 常用参数：`--cpa-url`（CPA 地址，默认 `http://127.0.0.1:8317`）、`--listen`（默认 `:8320`）、`--public-url`（内网节点访问主端用的地址，比如 `https://sync.example.com`）、`--name`。
 
 ### 2. 内网服务器：安装被同步端
 
-登录主端页面，展开「内网节点 → 添加内网节点」，复制里面的一行命令，把 CPA 管理密钥换成**内网 CPA** 的，在内网服务器上用 root 运行，例如：
+登录主端页面，在「概览」展开「添加内网节点」，复制里面的一行命令，在内网服务器上用 root 运行，例如：
 
 ```sh
 curl -fsSL http://us.example.com:8320/install.sh | sudo bash -s -- follower \
-  --master http://us.example.com:8320 --secret '<sync_secret>' \
-  --cpa-key '<内网 CPA 管理密钥>' --name intranet
+  --master http://us.example.com:8320 --secret '<sync_secret>' --name intranet
 ```
 
 程序直接从主端下载，内网机器不需要访问 GitHub。几秒后主端页面的「内网节点」里会出现这台机器和它同步到的版本。
 
-被同步端的页面默认只监听本机 `127.0.0.1:8320`，可以用 `ssh -L 8320:127.0.0.1:8320 <内网服务器>` 后在浏览器打开，查看同步记录、预览变更、手动同步。
+装完会打印内网节点页面的地址和登录密码。打开页面，在「设置」里填写**内网 CPA** 的地址和管理密钥（或者在命令最后加 `--cpa-key '<内网 CPA 管理密钥>'`）；填好之前，收到的主端版本先存着，不改写内网 CPA。内网节点的页面还能看同步记录、预览变更、手动同步。
+
+0.1.0 装的内网节点只监听本机 `127.0.0.1:8320`：用 `ssh -L 8320:127.0.0.1:8320 <内网服务器>` 后打开，或把配置里的 `listen` 改成 `":8320"` 后重启服务。
 
 ### 升级与卸载
 
@@ -80,16 +83,16 @@ mkdir cpa-sync
 # 主端
 docker run --rm -v ./cpa-sync:/etc/cpa-sync ghcr.io/chimooo/cpa-sync:latest init -mode master \
   -out /etc/cpa-sync/config.yaml -data-dir /var/lib/cpa-sync -listen :8320 \
-  -cpa-url http://cli-proxy-api:8317 -cpa-key '<CPA 管理密钥>'
+  -cpa-url http://cli-proxy-api:8317
 # 被同步端
 docker run --rm -v ./cpa-sync:/etc/cpa-sync ghcr.io/chimooo/cpa-sync:latest init -mode follower \
   -out /etc/cpa-sync/config.yaml -data-dir /var/lib/cpa-sync -listen :8320 \
-  -cpa-url http://cli-proxy-api:8317 -cpa-key '<CPA 管理密钥>' \
+  -cpa-url http://cli-proxy-api:8317 \
   -master https://sync.example.com -secret '<sync_secret>' -name intranet
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-容器通过 Docker 网络访问 CPA，CPA 会把它当成远程访问，需要在 CPA 配置里设置 `management.allow-remote: true`。
+`init` 打印登录密码；CPA 管理密钥登录页面后在「设置」里填写（会写回挂载的 `config.yaml`，所以这个目录不能只读挂载）。容器通过 Docker 网络访问 CPA，CPA 会把它当成远程访问，需要在 CPA 配置里设置 `management.allow-remote: true`。
 
 ### HTTPS（推荐）
 
@@ -105,8 +108,16 @@ sync.example.com {
 
 ## 日常使用
 
-- 在主端（公网）CPA 的管理面板、插件页面里照常操作，或者直接用 cpa-sync 主端页面的「API Key」：新增（可以留空自动生成）、改备注 / 分组 / 订阅、复制明文、删除。几秒内生成新版本，内网节点随即同步。
-- 主端页面能看到每个内网节点当前同步到的版本、是否在线、最后一次结果和警告；「版本记录」写明每个版本新增 / 删除了哪些 Key、改了哪些配置。
+主端页面按页签分开：
+
+- **概览**：主端 CPA、插件、各内网节点的状态，添加内网节点的命令。
+- **API Key**：Key 明文列出，点 Key 就复制；新增（可以留空自动生成）、改备注 / 分组 / 订阅、删除。「复制给用户」把接口地址、Key 和查用量的方法一起复制，接口地址和统计面板在「设置 → 给用户的信息」里填（统计面板例如 [CPA Usage Keeper](https://github.com/Willxup/cpa-usage-keeper)，用户选「API Key View」贴自己的 Key 查用量；统计面板的管理密码只显示给你，不会复制给用户）。
+- **分组规则**：插件的访问控制开关，以及分组的增删改：名称、模式（普通 / 唯一 / 通用）、能用和禁用的账号（可以按提供商整组选）、允许和禁止的模型、路由规则、成员 Key；「预览」看一个分组实际能用哪些账号和模型。
+- **账号**：主端 CPA 的上游账号，看每个账号在哪些分组里，「调整分组」把它放进或移出分组。
+- **版本记录**、**日志**：每个版本新增 / 删除了哪些 Key、改了哪些配置。
+- **设置**：本机 CPA 的地址和管理密钥、给用户的信息、修改登录密码。改动写回 `/etc/cpa-sync/config.yaml`，马上生效，不用重启。
+
+在主端页面、主端 CPA 的管理面板或插件页面里改的东西，几秒内生成新版本，内网节点随即同步。账号是各台 CPA 自己的登录凭证（见下面的常见问题），分组里选的账号在内网 CPA 上要有同名的账号文件才会生效。
 - 不要在内网 CPA 上改这些同步的配置，会被改回去。
 
 ## 本机保留的设置
@@ -148,10 +159,11 @@ plugins.store-sources
 | `node_name` | 节点名，显示在主端页面上 |
 | `listen` | 管理页面和同步接口的监听地址 |
 | `data_dir` | 版本、备份、日志的目录（相对路径相对于配置文件） |
-| `admin_password` | 管理页面密码 |
+| `admin_password` | 管理页面的登录密码（页面「设置」里可以改） |
 | `sync_secret` | 主端和所有被同步端相同的共享密钥 |
 | `tls.cert` / `tls.key` | 直接提供 HTTPS |
-| `cpa.base_url` / `cpa.management_key` | 本机 CPA 地址和管理密钥明文 |
+| `cpa.base_url` / `cpa.management_key` | 本机 CPA 地址和管理密钥明文；可以留空，在页面「设置」里填 |
+| `share.site_url` / `stats_url` / `stats_password` | 主端「API Key」页显示的接口地址、统计面板和它的管理密码 |
 | `cpa.plugin_id` | 插件 ID，默认 `cpa-team-manager` |
 | `master.collect_interval` | 读取本机 CPA 的间隔，默认 `15s` |
 | `master.keep_revisions` | 保留的版本数，默认 200 |
@@ -189,7 +201,7 @@ plugins.store-sources
 ```sh
 go test ./...
 go build -o cpa-sync ./cmd/cpa-sync
-./cpa-sync init -mode master -out config.yaml -cpa-key test
+./cpa-sync init -mode master -out config.yaml
 ./cpa-sync run -config config.yaml
 ```
 

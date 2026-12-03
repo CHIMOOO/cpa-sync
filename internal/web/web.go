@@ -30,19 +30,21 @@ const (
 
 // Auth checks the admin password and issues signed session cookies.
 type Auth struct {
-	password []byte
+	password func() string
 	key      []byte
 
 	mu       sync.Mutex
 	failures map[string][]time.Time
 }
 
-func NewAuth(password string) *Auth {
+// NewAuth reads the password through password on every login, so a password
+// changed on the page applies at once.
+func NewAuth(password func() string) *Auth {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		panic(err)
 	}
-	return &Auth{password: []byte(password), key: key, failures: map[string][]time.Time{}}
+	return &Auth{password: password, key: key, failures: map[string][]time.Time{}}
 }
 
 func (a *Auth) sign(expires int64) string {
@@ -109,10 +111,10 @@ func (a *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(body.Password), a.password) != 1 {
+	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(a.password())) != 1 {
 		a.fail(ip)
 		time.Sleep(500 * time.Millisecond)
-		Error(w, http.StatusUnauthorized, "密码不对")
+		Error(w, http.StatusUnauthorized, "密码不对。这里要的是 cpa-sync 的登录密码（安装完成时打印过，也在配置文件的 admin_password 里），不是 CPA 的管理密钥")
 		return
 	}
 	expires := time.Now().Add(sessionTTL).Unix()

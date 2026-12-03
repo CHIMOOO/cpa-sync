@@ -3,8 +3,10 @@
 # 1. Write the settings file once (master shown; for a follower see README):
 #      docker run --rm -v ./cpa-sync:/etc/cpa-sync ghcr.io/chimooo/cpa-sync:latest \
 #        init -mode master -out /etc/cpa-sync/config.yaml \
-#        -cpa-url http://cli-proxy-api:8317 -cpa-key '<CPA management key>' \
-#        -data-dir /var/lib/cpa-sync -listen :8320
+#        -cpa-url http://cli-proxy-api:8317 -data-dir /var/lib/cpa-sync -listen :8320
+#    It prints the login password. The CPA management key is filled in on the
+#    web page (设置) and written back to ./cpa-sync/config.yaml, so keep that
+#    directory writable.
 # 2. In CPA's config.yaml set management.allow-remote: true (cpa-sync reaches CPA
 #    over the Docker network, which CPA treats as remote), then restart CPA.
 # 3. docker compose up -d
@@ -17,7 +19,7 @@ services:
       - ./cpa-sync:/etc/cpa-sync
       - cpa-sync-data:/var/lib/cpa-sync
     ports:
-      - "8320:8320" # master only; a follower needs no published port
+      - "8320:8320" # the web page; a follower only needs it to open its own page
     networks:
       - cpa
 

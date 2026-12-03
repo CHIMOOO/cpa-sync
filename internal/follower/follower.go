@@ -22,6 +22,7 @@ import (
 
 	"github.com/CHIMOOO/cpa-sync/internal/config"
 	"github.com/CHIMOOO/cpa-sync/internal/cpa"
+	"github.com/CHIMOOO/cpa-sync/internal/panel"
 	"github.com/CHIMOOO/cpa-sync/internal/secure"
 	"github.com/CHIMOOO/cpa-sync/internal/state"
 	"github.com/CHIMOOO/cpa-sync/internal/syncapi"
@@ -86,9 +87,10 @@ func New(cfg *config.Config, version string) (*Follower, error) {
 	if cfg.Follower.InsecureSkipTLSVerify {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // operator's explicit choice
 	}
+	baseURL, key := cfg.CPAEndpoint()
 	f := &Follower{
 		cfg:     cfg,
-		cpa:     cpa.New(cfg.CPA.BaseURL, cfg.CPA.ManagementKey, cfg.CPA.PluginID, cfg.CPA.Timeout.D()),
+		cpa:     cpa.New(baseURL, key, cfg.CPA.PluginID, cfg.CPA.Timeout.D()),
 		keys:    keys,
 		http:    &http.Client{Transport: transport},
 		events:  state.NewEvents(cfg.DataDir, 300),
@@ -115,7 +117,11 @@ func (f *Follower) saveState() {
 
 // Run polls the master and applies revisions until ctx ends.
 func (f *Follower) Run(ctx context.Context) {
-	f.events.Add("info", "被同步端启动，主端 %s，本机 CPA %s%s", f.cfg.Follower.MasterURL, f.cfg.CPA.BaseURL, dryRunNote(f.cfg.Follower.DryRun))
+	baseURL, _ := f.cpa.Endpoint()
+	f.events.Add("info", "被同步端启动，主端 %s，本机 CPA %s%s", f.cfg.Follower.MasterURL, baseURL, dryRunNote(f.cfg.Follower.DryRun))
+	if !f.cpa.Configured() {
+		f.events.Add("warn", "还没有填写本机 CPA 的管理密钥，收到主端版本后先不改写本机 CPA；请登录页面后在「设置」里填写")
+	}
 	recheck := f.cfg.Follower.RecheckInterval.D()
 	backoff := 5 * time.Second
 	retry := 30 * time.Second
@@ -576,10 +582,15 @@ func (f *Follower) Handler(auth *web.Auth) http.Handler {
 	mux.HandleFunc("/api/admin/status", auth.Require(f.adminStatus))
 	mux.HandleFunc("/api/admin/sync", auth.Require(f.adminSync))
 	mux.HandleFunc("/api/admin/preview", auth.Require(f.adminPreview))
+	settings := &panel.Settings{Cfg: f.cfg, CPA: f.cpa, Events: f.events, Changed: func() {
+		f.Apply(context.Background(), "修改 CPA 连接", true)
+	}}
+	mux.HandleFunc("/api/admin/settings", auth.Require(settings.Handle))
 	return mux
 }
 
 func (f *Follower) adminStatus(w http.ResponseWriter, _ *http.Request) {
+	cpaURL, _ := f.cpa.Endpoint()
 	f.mu.Lock()
 	var latest *syncapi.Summary
 	if f.latest != nil {
@@ -590,7 +601,8 @@ func (f *Follower) adminStatus(w http.ResponseWriter, _ *http.Request) {
 		"mode":             config.ModeFollower,
 		"node":             f.cfg.NodeName,
 		"version":          f.version,
-		"cpa_url":          f.cfg.CPA.BaseURL,
+		"cpa_url":          cpaURL,
+		"cpa_configured":   f.cpa.Configured(),
 		"plugin_id":        f.cfg.CPA.PluginID,
 		"master_url":       f.cfg.Follower.MasterURL,
 		"last_poll":        f.lastPoll,

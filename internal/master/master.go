@@ -20,6 +20,7 @@ import (
 
 	"github.com/CHIMOOO/cpa-sync/internal/config"
 	"github.com/CHIMOOO/cpa-sync/internal/cpa"
+	"github.com/CHIMOOO/cpa-sync/internal/panel"
 	"github.com/CHIMOOO/cpa-sync/internal/secure"
 	"github.com/CHIMOOO/cpa-sync/internal/state"
 	"github.com/CHIMOOO/cpa-sync/internal/syncapi"
@@ -52,9 +53,10 @@ func New(cfg *config.Config, version string, installer []byte) (*Master, error) 
 	if err != nil {
 		return nil, err
 	}
+	baseURL, key := cfg.CPAEndpoint()
 	m := &Master{
 		cfg:       cfg,
-		cpa:       cpa.New(cfg.CPA.BaseURL, cfg.CPA.ManagementKey, cfg.CPA.PluginID, cfg.CPA.Timeout.D()),
+		cpa:       cpa.New(baseURL, key, cfg.CPA.PluginID, cfg.CPA.Timeout.D()),
 		keys:      keys,
 		revisions: state.NewRevisions(cfg.DataDir, cfg.Master.KeepRevisions),
 		events:    state.NewEvents(cfg.DataDir, 300),
@@ -76,7 +78,12 @@ func (m *Master) followersPath() string { return filepath.Join(m.cfg.DataDir, "f
 
 // Run collects on an interval until ctx ends.
 func (m *Master) Run(ctx context.Context) {
-	m.events.Add("info", "主端启动，监听 %s，读取本机 CPA %s", m.cfg.Listen, m.cfg.CPA.BaseURL)
+	baseURL, _ := m.cpa.Endpoint()
+	if m.cpa.Configured() {
+		m.events.Add("info", "主端启动，监听 %s，读取本机 CPA %s", m.cfg.Listen, baseURL)
+	} else {
+		m.events.Add("warn", "主端启动，监听 %s；还没有填写本机 CPA 的管理密钥，请登录页面后在「设置」里填写", m.cfg.Listen)
+	}
 	ticker := time.NewTicker(m.cfg.Master.CollectInterval.D())
 	defer ticker.Stop()
 	for {
@@ -258,6 +265,13 @@ func (m *Master) Handler(auth *web.Auth) http.Handler {
 	mux.HandleFunc("/api/admin/followers/forget", auth.Require(m.adminForgetFollower))
 	mux.HandleFunc("/api/admin/keys", auth.Require(m.adminKeys))
 	mux.HandleFunc("/api/admin/keys/reveal", auth.Require(m.adminRevealKey))
+	settings := &panel.Settings{Cfg: m.cfg, CPA: m.cpa, Events: m.events, Changed: func() {
+		_, _ = m.Collect(context.Background(), "修改 CPA 连接")
+	}}
+	mux.HandleFunc("/api/admin/settings", auth.Require(settings.Handle))
+	for path, route := range pluginRoutes {
+		mux.HandleFunc("/api/admin/plugin"+path, auth.Require(m.pluginRoute(route)))
+	}
 	return mux
 }
 
@@ -439,6 +453,7 @@ func (m *Master) adminStatus(w http.ResponseWriter, r *http.Request) {
 		summary := latest.Summary()
 		latestSummary = &summary
 	}
+	cpaURL, _ := m.cpa.Endpoint()
 	publicURL := strings.TrimRight(m.cfg.Master.PublicURL, "/")
 	if publicURL == "" {
 		scheme := "http"
@@ -451,7 +466,9 @@ func (m *Master) adminStatus(w http.ResponseWriter, r *http.Request) {
 		"mode":            config.ModeMaster,
 		"node":            m.cfg.NodeName,
 		"version":         m.version,
-		"cpa_url":         m.cfg.CPA.BaseURL,
+		"cpa_url":         cpaURL,
+		"cpa_configured":  m.cpa.Configured(),
+		"share":           m.cfg.ShareSettings(),
 		"plugin_id":       m.cfg.CPA.PluginID,
 		"plugin":          plugin,
 		"latest":          latestSummary,
@@ -472,7 +489,7 @@ func installCommand(publicURL, mode, secret string) string {
 	if mode != "follower" {
 		return ""
 	}
-	return fmt.Sprintf("curl -fsSL %s/install.sh | sudo bash -s -- follower --master %s --secret '%s' --cpa-key '<内网 CPA 管理密钥>' --name intranet",
+	return fmt.Sprintf("curl -fsSL %s/install.sh | sudo bash -s -- follower --master %s --secret '%s' --name intranet",
 		publicURL, publicURL, secret)
 }
 

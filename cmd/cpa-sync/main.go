@@ -36,6 +36,8 @@ func main() {
 		err = run(args)
 	case "init":
 		err = initConfig(args)
+	case "info":
+		err = info(args)
 	case "version", "--version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -76,7 +78,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	auth := web.NewAuth(cfg.AdminPassword)
+	auth := web.NewAuth(cfg.Password)
 	var handler http.Handler
 	var loop func(context.Context)
 	switch cfg.Mode {
@@ -133,6 +135,27 @@ func run(args []string) error {
 	return nil
 }
 
+// info prints what the installer shows at the end, one key=value per line.
+func info(args []string) error {
+	fs := flag.NewFlagSet("info", flag.ExitOnError)
+	path := fs.String("config", "config.yaml", "settings file")
+	_ = fs.Parse(args)
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	baseURL, key := cfg.CPAEndpoint()
+	fmt.Printf("mode=%s\n", cfg.Mode)
+	fmt.Printf("listen=%s\n", cfg.Listen)
+	fmt.Printf("tls=%t\n", cfg.TLS.Cert != "")
+	fmt.Printf("admin_password=%s\n", cfg.Password())
+	fmt.Printf("cpa_url=%s\n", baseURL)
+	fmt.Printf("cpa_configured=%t\n", baseURL != "" && key != "")
+	fmt.Printf("public_url=%s\n", cfg.Master.PublicURL)
+	fmt.Printf("master_url=%s\n", cfg.Follower.MasterURL)
+	return nil
+}
+
 func initConfig(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	var opts config.InitOptions
@@ -140,9 +163,9 @@ func initConfig(args []string) error {
 	force := fs.Bool("force", false, "overwrite an existing file")
 	fs.StringVar(&opts.Mode, "mode", "", "master or follower")
 	fs.StringVar(&opts.NodeName, "name", "", "node name shown on the master (default: host name)")
-	fs.StringVar(&opts.Listen, "listen", "", "listen address (master default :8320, follower 127.0.0.1:8320)")
+	fs.StringVar(&opts.Listen, "listen", "", "listen address (default :8320)")
 	fs.StringVar(&opts.CPAURL, "cpa-url", "http://127.0.0.1:8317", "this server's CLIProxyAPI")
-	fs.StringVar(&opts.CPAKey, "cpa-key", "", "this server's CPA management key (plaintext)")
+	fs.StringVar(&opts.CPAKey, "cpa-key", "", "this server's CPA management key (plaintext); may stay empty and be filled in on the web page")
 	fs.StringVar(&opts.MasterURL, "master", "", "follower: the master's URL")
 	fs.StringVar(&opts.SyncSecret, "secret", "", "shared sync secret (master: generated when empty)")
 	fs.StringVar(&opts.AdminPassword, "admin-password", "", "web page password (generated when empty)")
@@ -175,7 +198,7 @@ func initConfig(args []string) error {
 		fmt.Printf("sync_secret:    %s\n", filled.SyncSecret)
 	}
 	if opts.CPAKey == "" {
-		fmt.Printf("set cpa.management_key in %s before starting\n", *out)
+		fmt.Println("cpa.management_key is empty: fill it in on the web page under 设置")
 	}
 	return nil
 }
