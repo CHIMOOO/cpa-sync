@@ -104,6 +104,13 @@
   dialog.wide { width: min(780px, 96vw); }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   dialog h3 { margin-top: 0; }
+  .meter { height: 5px; background: var(--chip); border-radius: 3px; margin: 4px 0 3px; overflow: hidden; max-width: 240px; }
+  .meter > span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .meter.warn > span { background: var(--warn); }
+  .meter.err > span { background: var(--err); }
+  .breakdown { font-size: 12px; color: var(--muted); }
+  .breakdown > div { white-space: nowrap; }
+  .breakdown b { color: var(--text); font-weight: 500; }
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10; max-width: 90vw; }
   #toast .notice { box-shadow: 0 6px 24px rgba(0,0,0,.15); }
   @media (max-width: 640px) {
@@ -160,6 +167,10 @@
           <h2>同步状态<span class="grow"></span><button id="preview">预览变更</button><button class="primary" id="sync-now">立即同步</button></h2>
           <div id="outcome"></div>
         </section>
+        <section>
+          <h2>消费上限共享<span id="follower-spend-badge"></span></h2>
+          <div id="follower-spend"></div>
+        </section>
       </div>
     </div>
 
@@ -192,6 +203,12 @@
     </div>
 
     <div data-panel="accounts" class="hidden">
+      <section>
+        <h2>消费上限<span id="caps-count" class="muted small"></span><span class="grow"></span><button class="primary" id="add-cap">新建消费上限</button></h2>
+        <div id="caps-notice"></div>
+        <div class="scroll" id="caps-table"><table id="caps"></table></div>
+        <p class="small muted" id="caps-hint"></p>
+      </section>
       <section>
         <h2>账号<span id="accounts-count" class="muted small"></span><span class="grow"></span><button id="reload-accounts">刷新</button></h2>
         <div class="toolbar"><input type="search" id="accounts-search" placeholder="搜索账号、提供商、分组"></div>
@@ -368,6 +385,55 @@
   </form>
 </dialog>
 
+<dialog id="cap-dialog" class="wide">
+  <form id="cap-form" method="dialog">
+    <h3 id="cap-dialog-title">新建消费上限</h3>
+    <div class="form">
+      <label>名称<input id="cap-name" maxlength="80" placeholder="例如：Ultra 账号 A"></label>
+      <div class="checks" style="align-self:end;padding-bottom:7px"><label><input type="checkbox" id="cap-enabled">启用这个上限</label></div>
+      <label>每月上限（美元）<input id="cap-limit" type="number" min="0.01" step="0.01" inputmode="decimal"></label>
+      <label>提前停止（美元）<input id="cap-stop-before" type="number" min="0" step="0.01" inputmode="decimal">
+        <span class="hint">花到「上限 − 这个数」就停，给 Google 账单的延迟留点余量</span>
+      </label>
+      <label>每月重置日<input id="cap-reset-day" type="number" min="1" max="28" step="1" inputmode="numeric">
+        <span class="hint">1–28 号，当天 0 点开始新周期</span>
+      </label>
+      <label>时区<input id="cap-timezone" list="cap-timezones" autocomplete="off" spellcheck="false">
+        <span class="hint">按这个时区的 0 点换周期，Google 账单用太平洋时间</span>
+      </label>
+      <div class="full field">账号 <span class="hint" id="cap-accounts-count"></span>
+        <input type="search" id="cap-account-search" placeholder="搜索账号">
+        <div id="cap-accounts" class="picklist"></div>
+        <span class="hint">共用一个 Google 结算账号的几个账号放进同一个上限。一个账号只能在一个上限里。</span>
+      </div>
+    </div>
+    <div id="cap-dialog-error" class="notice err hidden"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" data-close="cap-dialog">取消</button>
+      <button type="submit" class="primary" id="cap-save">保存</button>
+    </div>
+  </form>
+</dialog>
+<datalist id="cap-timezones">
+  <option value="America/Los_Angeles"><option value="UTC"><option value="Asia/Shanghai"><option value="America/New_York"><option value="Europe/London"><option value="Asia/Tokyo">
+</datalist>
+
+<dialog id="calibrate-dialog">
+  <form id="calibrate-form" method="dialog">
+    <h3 id="calibrate-title">校准</h3>
+    <p class="small muted">在 Google AI Studio 里查这组账号本周期花了多少，填在下面。校准值存在配置里，所有中转站共用一份，只算一次；之后各中转站的新消费在它上面继续累加。AI Studio 的数字会晚几分钟，最好在用量少的时候校准。</p>
+    <div id="calibrate-current" class="small" style="margin-bottom:10px"></div>
+    <label class="field">AI Studio 显示的已用金额（美元）
+      <input id="calibrate-amount" type="number" min="0" step="0.01" inputmode="decimal" required>
+    </label>
+    <div id="calibrate-error" class="notice err hidden"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" data-close="calibrate-dialog">取消</button>
+      <button type="submit" class="primary" id="calibrate-save">校准</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="preview-dialog" class="wide">
   <h3 id="preview-title">分组能用什么</h3>
   <div id="preview-body"></div>
@@ -387,6 +453,7 @@ const TABS = {
 };
 const MODE_NAMES = { ordinary: "普通", exclusive: "唯一", common: "通用" };
 let status = null, keysData = null, plugin = null, editingKey = null, editingGroup = null, editingAccount = null, timer = null, tab = "overview";
+let capsData = null, editingCap = null, calibratingCap = null;
 
 async function api(method, path, body) {
   const options = { method, headers: {}, credentials: "same-origin" };
@@ -484,6 +551,7 @@ function showTab(name) {
   renderSetup();
   if (name === "keys") loadKeys();
   if (name === "groups" || name === "accounts") loadPlugin();
+  if (name === "accounts") loadCaps();
   if (name === "settings") loadSettings();
 }
 $("tabs").addEventListener("click", (event) => {
@@ -589,6 +657,7 @@ function renderFollower(s) {
     ${o.plugin_sections?.length ? `<div class="small">插件：${o.plugin_sections.map((p) => `<span class="chip">${esc(p)}</span>`).join("")}</div>` : ""}
     ${(o.warnings || []).map((w) => `<div class="notice warn small">${esc(w)}</div>`).join("")}`;
   $("outcome").innerHTML = (outcome(last, "上次同步") || '<div class="muted">尚未同步</div>') + outcome(s.preview, "预览");
+  renderFollowerSpend(s.spend);
   $("backups").innerHTML = (s.backups || []).slice(0, 20).map((b) => `<div><code>${esc(b)}</code></div>`).join("") || '<span class="muted">暂无</span>';
   $("keep-local").innerHTML = (s.keep_local || []).map((k) => `<span class="chip">${esc(k)}</span>`).join("");
 }
@@ -758,6 +827,7 @@ async function loadPlugin() {
   renderAccess();
   renderGroups();
   renderAccounts();
+  renderCaps();
 }
 
 function credentialMap() { return new Map((plugin?.credentials || []).map((c) => [c.ref, c])); }
@@ -1064,6 +1134,274 @@ $("account-form").addEventListener("submit", async (event) => {
   }
 });
 
+/* ---------- spend caps ---------- */
+const TOO_OLD = "插件版本太旧，消费上限需要 cpa-team-manager v0.3.33 或更高";
+const money = (value) => { const n = Number(value) || 0; return (n < 0 ? "−$" : "$") + Math.abs(n).toFixed(2); };
+const instant = (value) => (value ? new Date(value).getTime() : NaN);
+function durationText(text) {
+  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?$/.exec(text || "");
+  if (!m) return text || "";
+  return [[m[1], "小时"], [m[2], "分钟"], [m[3], "秒"]].filter(([v]) => v && Number(v)).map(([v, unit]) => `${Number(v)} ${unit}`).join(" ") || text;
+}
+function cycleDate(value, timezone) {
+  if (!value) return "—";
+  const options = { month: "numeric", day: "numeric" };
+  try { return new Date(value).toLocaleDateString(undefined, { ...options, timeZone: timezone || undefined }); }
+  catch { return new Date(value).toLocaleDateString(undefined, options); }
+}
+
+async function loadCaps() {
+  try {
+    const data = await api("GET", "/api/admin/plugin/account-spend-caps");
+    capsData = { caps: data?.caps || [], status: data?.status || [] };
+  } catch (error) {
+    capsData = { caps: [], status: [], error: error.message, unsupported: !!error.data?.unsupported };
+  }
+  renderCaps();
+}
+
+async function saveCaps(list) {
+  const data = await api("PUT", "/api/admin/plugin/account-spend-caps", { caps: list });
+  capsData = { caps: data?.caps || [], status: data?.status || [] };
+  renderCaps();
+}
+
+function capAccountName(ref) {
+  const c = credentialMap().get(ref);
+  return c ? `${c.provider} · ${c.display_name}` : `账号 ${String(ref).replace("sha256:", "").slice(0, 8)}`;
+}
+
+function capNotices() {
+  const spend = status?.spend;
+  const notices = [];
+  if (capsData?.error) notices.push(["err", `读取消费上限失败：${capsData.error}`]);
+  if (!spend) return notices;
+  if (!spend.enabled) {
+    notices.push(["warn", "spend_interval 是 0，没有和其它中转站交换消费：每台中转站只按自己的消费判断上限。"]);
+    return notices;
+  }
+  if (spend.last_error && spend.supported !== false) notices.push(["warn", `读写主端插件的消费数据出错：${spend.last_error}`]);
+  const old = (spend.nodes || []).filter((n) => !n.self && !n.supported).map((n) => n.node);
+  if (old.length) notices.push(["warn", `${old.join("、")} 的插件不支持消费上限，它的新消费没有算进来。`]);
+  const reporting = new Set((spend.nodes || []).filter((n) => !n.self).map((n) => n.node));
+  const silent = (status.followers || []).filter((f) => f.online && !reporting.has(f.node)).map((f) => f.node);
+  if (silent.length) notices.push(["warn", `${silent.join("、")} 没有发来消费数据：升级它的 cpa-sync，并确认它的 spend_interval 不是 0。`]);
+  return notices;
+}
+
+function capSpendCell(s, shared, tone, ratio) {
+  const lines = [];
+  const nodes = (shared?.nodes || []).filter((n) => instant(n.cycle_start) === instant(s.cycle_start));
+  if (nodes.length) {
+    for (const n of nodes) lines.push(`${esc(n.node)}${n.self ? "（主端）" : ""} <b>${money(n.local_usd)}</b> · ${time(n.at)}`);
+  } else if (s.cycle_start) {
+    lines.push(`主端 <b>${money(s.local_usd)}</b>`);
+    if (s.remote_as_of) lines.push(`其它中转站 <b>${money(s.remote_usd)}</b> · ${time(s.remote_as_of)}`);
+  }
+  if (s.offset_usd) lines.push(`校准 <b>${money(s.offset_usd)}</b>`);
+  if (s.unpriced_requests) lines.push(`<span style="color:var(--warn)">${esc(s.unpriced_requests)} 个请求没有价格，没算进来</span>`);
+  return `<b>${money(s.total_usd)}</b>
+    <div class="meter ${tone}"><span style="width:${(ratio * 100).toFixed(1)}%"></span></div>
+    <div class="breakdown">${lines.map((line) => `<div>${line}</div>`).join("")}</div>`;
+}
+
+function capState(cap, s) {
+  const badge = { ok: '<span class="badge ok">正常</span>', stopped: '<span class="badge err">已停止</span>', disabled: '<span class="badge">已关闭</span>' }[s.state] || '<span class="badge">—</span>';
+  const cycle = s.cycle_start ? `<div class="small muted">${esc(cycleDate(s.cycle_start, cap.timezone))} – ${esc(cycleDate(s.cycle_end, cap.timezone))}</div>` : "";
+  const missing = (s.missing_refs || []).length ? `<div class="small" style="color:var(--warn)">${s.missing_refs.length} 个账号不在主端 CPA</div>` : "";
+  return badge + cycle + missing;
+}
+
+function renderCaps() {
+  if (!capsData) return;
+  const unsupported = !!capsData.unsupported;
+  $("add-cap").classList.toggle("hidden", unsupported);
+  $("caps-table").classList.toggle("hidden", unsupported);
+  $("caps-hint").classList.toggle("hidden", unsupported);
+  if (unsupported) {
+    $("caps-notice").innerHTML = `<div class="notice warn">${esc(TOO_OLD)}</div>`;
+    $("caps-count").textContent = "";
+    return;
+  }
+  $("caps-notice").innerHTML = capNotices().map(([kind, text]) => `<div class="notice ${kind} small">${esc(text)}</div>`).join("");
+  $("caps-hint").textContent = `给一个或几个共用 Google 结算的账号设每月花费上限。各中转站的花费每 ${durationText(status?.spend?.interval || "10s")}互通一次，合计到停止线后，这些账号不再接新请求。`;
+  const statusById = new Map(capsData.status.map((s) => [s.id, s]));
+  const shared = status?.spend?.caps || {};
+  $("caps-count").textContent = capsData.caps.length ? `${capsData.caps.length} 个` : "";
+  $("caps").innerHTML = `<tr><th>名称</th><th class="optional">账号</th><th>上限</th><th>本周期已用</th><th>状态</th><th></th></tr>` +
+    (capsData.caps.map((c) => {
+      const s = statusById.get(c.id) || {};
+      const stopAt = s.stop_at_usd ?? (c.limit_usd - c.stop_before_usd);
+      const ratio = stopAt > 0 ? Math.min(1, Math.max(0, (s.total_usd || 0) / stopAt)) : 1;
+      const tone = s.state === "stopped" ? "err" : ratio >= 0.8 ? "warn" : "";
+      const missing = new Set(s.missing_refs || []);
+      const refs = c.credential_refs || [];
+      const accounts = refs.slice(0, 3).map((ref) => `<span class="chip ${missing.has(ref) ? "deny" : ""}"${missing.has(ref) ? ' title="主端 CPA 里没有这个账号"' : ""}>${esc(capAccountName(ref))}</span>`).join("") +
+        (refs.length > 3 ? `<span class="small muted">等 ${refs.length} 个</span>` : "");
+      return `<tr>
+        <td><b>${esc(c.name)}</b></td>
+        <td class="small optional">${accounts || '<span class="muted">未选账号</span>'}</td>
+        <td>${money(c.limit_usd)}<div class="small muted" style="white-space:nowrap">到 ${money(stopAt)} 停</div></td>
+        <td>${capSpendCell(s, shared[c.id], tone, ratio)}</td>
+        <td>${capState(c, s)}</td>
+        <td class="actions"><button data-calibrate="${esc(c.id)}">校准</button><button data-capedit="${esc(c.id)}">编辑</button><button class="danger" data-capdelete="${esc(c.id)}">删除</button></td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="6" class="muted">还没有消费上限。</td></tr>`);
+}
+
+$("add-cap").addEventListener("click", () => openCapDialog(null));
+$("caps").addEventListener("click", async (event) => {
+  const find = (id) => capsData.caps.find((c) => c.id === id);
+  const edit = event.target.closest("[data-capedit]");
+  if (edit) { openCapDialog(find(edit.dataset.capedit)); return; }
+  const calibrate = event.target.closest("[data-calibrate]");
+  if (calibrate) { openCalibrate(find(calibrate.dataset.calibrate)); return; }
+  const del = event.target.closest("[data-capdelete]");
+  if (del) {
+    const cap = find(del.dataset.capdelete);
+    if (!confirm(`删除消费上限「${cap.name}」？这些账号不再受上限限制，所有中转站一起生效。`)) return;
+    try { await saveCaps(capsData.caps.filter((c) => c.id !== cap.id)); toast("ok", "已删除，正在同步到内网节点"); }
+    catch (error) { toast("err", error.message); }
+  }
+});
+
+function openCapDialog(cap) {
+  editingCap = { cap, refs: new Set(cap?.credential_refs || []) };
+  $("cap-dialog-title").textContent = cap ? `编辑「${cap.name}」` : "新建消费上限";
+  $("cap-name").value = cap?.name || "";
+  $("cap-enabled").checked = cap ? !!cap.enabled : true;
+  $("cap-limit").value = cap?.limit_usd ?? 90;
+  $("cap-stop-before").value = cap?.stop_before_usd ?? 3;
+  $("cap-reset-day").value = cap?.reset_day ?? 1;
+  $("cap-timezone").value = cap?.timezone || "America/Los_Angeles";
+  $("cap-account-search").value = "";
+  renderCapAccounts();
+  showError("cap-dialog-error", "");
+  $("cap-dialog").showModal();
+  $("cap-name").focus();
+}
+
+function renderCapAccounts() {
+  const { cap, refs } = editingCap;
+  const owner = new Map();
+  for (const other of capsData?.caps || []) {
+    if (other.id !== cap?.id) for (const ref of other.credential_refs || []) owner.set(ref, other.name);
+  }
+  const query = $("cap-account-search").value.trim().toLowerCase();
+  const byProvider = new Map();
+  for (const c of plugin?.credentials || []) {
+    if (query && !`${c.provider} ${c.display_name}`.toLowerCase().includes(query)) continue;
+    const key = providerKey(c);
+    if (!byProvider.has(key)) byProvider.set(key, { source: c.source, provider: c.provider, items: [] });
+    byProvider.get(key).items.push(c);
+  }
+  const item = (ref, name, extra) => {
+    const taken = owner.get(ref);
+    return `<label class="item"><input type="checkbox" data-capref="${esc(ref)}" ${refs.has(ref) ? "checked" : ""} ${taken ? "disabled" : ""}><span class="grow" title="${esc(name)}">${esc(name)}${extra || ""}</span>${taken ? `<span class="small muted">在「${esc(taken)}」里</span>` : ""}</label>`;
+  };
+  let html = "";
+  for (const p of byProvider.values()) {
+    html += `<div class="head"><span class="grow">${esc(providerName(p))} · ${p.items.length} 个账号</span></div>`;
+    html += p.items.map((c) => item(c.ref, c.display_name, c.disabled ? ' <span class="badge err">已停用</span>' : "")).join("");
+  }
+  const known = credentialMap();
+  const missing = [...refs].filter((ref) => !known.has(ref));
+  if (missing.length) html += `<div class="head"><span class="grow">主端 CPA 里已不存在的账号</span></div>` + missing.map((ref) => item(ref, capAccountName(ref))).join("");
+  $("cap-accounts").innerHTML = html || `<div class="item muted">${(plugin?.credentials || []).length ? "没有匹配的账号" : "读不到主端 CPA 的账号"}</div>`;
+  $("cap-accounts-count").textContent = `已选 ${refs.size} 个`;
+}
+$("cap-account-search").addEventListener("input", renderCapAccounts);
+$("cap-accounts").addEventListener("change", (event) => {
+  const box = event.target.closest("[data-capref]");
+  if (!box) return;
+  if (box.checked) editingCap.refs.add(box.dataset.capref); else editingCap.refs.delete(box.dataset.capref);
+  $("cap-accounts-count").textContent = `已选 ${editingCap.refs.size} 个`;
+});
+
+$("cap-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { cap, refs } = editingCap;
+  const limit = Number($("cap-limit").value), stopBefore = Number($("cap-stop-before").value), resetDay = Number($("cap-reset-day").value);
+  // Keep fields this page does not edit, such as the calibration.
+  const body = { ...(cap || {}), id: cap?.id || "", name: $("cap-name").value.trim(), enabled: $("cap-enabled").checked,
+    credential_refs: [...refs], limit_usd: limit, stop_before_usd: stopBefore, reset_day: resetDay, timezone: $("cap-timezone").value.trim() };
+  const problem = !body.name ? "请填写名称"
+    : !refs.size ? "至少选一个账号"
+    : refs.size > 100 ? "一个上限最多 100 个账号"
+    : !(limit > 0) ? "上限要大于 0"
+    : !(stopBefore >= 0 && stopBefore < limit) ? "提前停止的金额要小于上限"
+    : !(Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 28) ? "重置日只能是 1 到 28"
+    : !body.timezone ? "请填写时区" : "";
+  if (problem) { showError("cap-dialog-error", problem); return; }
+  const list = cap ? capsData.caps.map((c) => (c.id === cap.id ? body : c)) : [...capsData.caps, body];
+  $("cap-save").disabled = true;
+  try {
+    await saveCaps(list);
+    $("cap-dialog").close();
+    toast("ok", "已保存，正在同步到内网节点");
+  } catch (error) {
+    showError("cap-dialog-error", error.message);
+  } finally {
+    $("cap-save").disabled = false;
+  }
+});
+
+function openCalibrate(cap) {
+  calibratingCap = cap;
+  const s = (capsData.status || []).find((x) => x.id === cap.id) || {};
+  $("calibrate-title").textContent = `校准「${cap.name}」`;
+  $("calibrate-current").innerHTML = s.cycle_start
+    ? `现在记的是 <b>${money(s.total_usd)}</b>（${esc(cycleDate(s.cycle_start, cap.timezone))} 起：各中转站合计 ${money((s.local_usd || 0) + (s.remote_usd || 0))}${s.offset_usd ? `，校准 ${money(s.offset_usd)}` : ""}）`
+    : '<span class="muted">读不到这个上限本周期的数字</span>';
+  $("calibrate-amount").value = "";
+  showError("calibrate-error", "");
+  $("calibrate-dialog").showModal();
+  $("calibrate-amount").focus();
+}
+$("calibrate-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = $("calibrate-amount").value.trim(), amount = Number(text);
+  if (!text || !(amount >= 0)) { showError("calibrate-error", "请填写不小于 0 的金额"); return; }
+  $("calibrate-save").disabled = true;
+  try {
+    const data = await api("POST", "/api/admin/plugin/account-spend-caps/calibrate", { id: calibratingCap.id, spent_usd: amount });
+    capsData = { caps: data?.caps || [], status: data?.status || [] };
+    renderCaps();
+    $("calibrate-dialog").close();
+    toast("ok", `已校准为 ${money(amount)}，正在同步到内网节点`);
+  } catch (error) {
+    showError("calibrate-error", error.message);
+  } finally {
+    $("calibrate-save").disabled = false;
+  }
+});
+
+function renderFollowerSpend(sp) {
+  if (!sp) { $("follower-spend-badge").innerHTML = ""; $("follower-spend").innerHTML = ""; return; }
+  $("follower-spend-badge").innerHTML = !sp.enabled ? '<span class="badge">已关闭</span>'
+    : sp.supported === false ? '<span class="badge warn">本机插件不支持</span>'
+    : sp.master_supported === false ? '<span class="badge warn">主端不支持</span>'
+    : sp.last_error ? '<span class="badge err">出错</span>'
+    : sp.last_ok ? '<span class="badge ok">正常</span>' : '<span class="badge">等待</span>';
+  if (!sp.enabled) {
+    $("follower-spend").innerHTML = '<div class="small muted">spend_interval 是 0，没有和主端交换消费，本机插件只按自己的消费判断上限。</div>';
+    return;
+  }
+  const notes = [];
+  if (sp.dry_run) notes.push(["warn", "仅预览（dry_run）：照常和主端交换消费，但不写入本机插件。"]);
+  if (sp.last_error) notes.push([sp.supported === false || sp.master_supported === false ? "warn" : "err", sp.last_error]);
+  const remote = new Map((sp.remote || []).map((r) => [`${r.id}|${instant(r.cycle_start)}`, r]));
+  const rows = (sp.local || []).map((l) => {
+    const r = remote.get(`${l.id}|${instant(l.cycle_start)}`);
+    return `<tr><td class="mono">${esc(l.id)}</td><td>${esc(new Date(l.cycle_start).toLocaleDateString())}</td><td>${money(l.local_usd)} <span class="small muted">${esc(l.local_requests)} 次</span></td><td>${r ? money(r.remote_usd) : "—"}</td><td>${r ? time(r.as_of) : "—"}</td></tr>`;
+  }).join("");
+  const empty = sp.last_ok ? "本机插件没有启用的消费上限。" : "还没有和主端交换过。";
+  $("follower-spend").innerHTML = `<div class="small">每 ${esc(durationText(sp.interval))}和主端交换一次本机和其它中转站的消费 · 上次成功 ${time(sp.last_ok)}</div>` +
+    notes.map(([kind, text]) => `<div class="notice ${kind} small">${esc(text)}</div>`).join("") +
+    (rows ? `<div class="scroll" style="margin-top:6px"><table><tr><th>消费上限</th><th>周期开始</th><th>本机已用</th><th>其它中转站${sp.applied ? "" : "（未写入）"}</th><th>数据时间</th></tr>${rows}</table></div>`
+      : `<div class="small muted" style="margin-top:6px">${empty}</div>`);
+}
+
 /* ---------- settings ---------- */
 async function loadSettings() {
   let settings;
@@ -1130,6 +1468,7 @@ async function refresh() {
   renderSetup();
   if (master) renderMaster(status); else renderFollower(status);
   renderEvents(status.events);
+  if (master && tab === "accounts" && !document.querySelector("dialog[open]")) loadCaps();
 }
 
 async function start() {

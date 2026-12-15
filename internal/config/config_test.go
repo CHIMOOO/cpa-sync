@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeConfig(t *testing.T, mode string, opts InitOptions) string {
@@ -112,5 +113,52 @@ func TestApplyAddsShareToOldConfig(t *testing.T) {
 	}
 	if reloaded.ShareSettings().StatsURL != "https://tj.example.com/" {
 		t.Fatalf("share = %+v", reloaded.ShareSettings())
+	}
+}
+
+func TestSpendInterval(t *testing.T) {
+	// A generated file names the default for both modes.
+	for _, mode := range []string{ModeMaster, ModeFollower} {
+		path := writeConfig(t, mode, InitOptions{})
+		raw, _ := os.ReadFile(path)
+		if !strings.Contains(string(raw), "spend_interval: 10s") {
+			t.Fatalf("%s template has no spend_interval:\n%s", mode, raw)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SpendEvery() != 10*time.Second {
+			t.Fatalf("%s spend interval = %s", mode, cfg.SpendEvery())
+		}
+	}
+
+	base := "mode: master\nadmin_password: \"old-password\"\nsync_secret: \"" + strings.Repeat("x", 32) + "\"\n"
+	load := func(extra string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(base+extra), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	for extra, want := range map[string]time.Duration{
+		"":                      DefaultSpendInterval, // configs from before spend sharing
+		"spend_interval: 30s\n": 30 * time.Second,
+		"spend_interval: 0\n":   0,
+		"spend_interval: 0s\n":  0,
+		"spend_interval: 1m\n":  time.Minute,
+	} {
+		cfg, err := load(extra)
+		if err != nil {
+			t.Fatalf("%q: %v", extra, err)
+		}
+		if cfg.SpendEvery() != want {
+			t.Fatalf("%q: spend interval = %s, want %s", extra, cfg.SpendEvery(), want)
+		}
+	}
+	for _, extra := range []string{"spend_interval: -5s\n", "spend_interval: soon\n"} {
+		if _, err := load(extra); err == nil {
+			t.Fatalf("%q accepted", extra)
+		}
 	}
 }

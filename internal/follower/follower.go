@@ -24,6 +24,7 @@ import (
 	"github.com/CHIMOOO/cpa-sync/internal/cpa"
 	"github.com/CHIMOOO/cpa-sync/internal/panel"
 	"github.com/CHIMOOO/cpa-sync/internal/secure"
+	"github.com/CHIMOOO/cpa-sync/internal/spend"
 	"github.com/CHIMOOO/cpa-sync/internal/state"
 	"github.com/CHIMOOO/cpa-sync/internal/syncapi"
 	"github.com/CHIMOOO/cpa-sync/internal/web"
@@ -38,6 +39,8 @@ type Follower struct {
 	events  *state.Events
 	backups *state.Backups
 	version string
+	// spend tracks the exchange of spend cap usage with the master.
+	spend *spend.Tracker
 
 	applyMu sync.Mutex
 
@@ -97,6 +100,7 @@ func New(cfg *config.Config, version string) (*Follower, error) {
 		backups: state.NewBackups(cfg.DataDir, cfg.Follower.KeepBackups),
 		version: version,
 	}
+	f.spend = spend.NewTracker(f.events, cfg.SpendEvery(), cfg.Follower.DryRun)
 	_ = state.ReadJSON(f.statePath(), &f.st)
 	var cached syncapi.Snapshot
 	if err := state.ReadJSON(f.latestPath(), &cached); err == nil && cached.Revision > 0 {
@@ -115,8 +119,16 @@ func (f *Follower) saveState() {
 	_ = state.WriteJSON(f.statePath(), st)
 }
 
-// Run polls the master and applies revisions until ctx ends.
+// Run polls the master and applies revisions, and exchanges spend on its own
+// interval, until ctx ends.
 func (f *Follower) Run(ctx context.Context) {
+	var spendDone sync.WaitGroup
+	spendDone.Add(1)
+	go func() {
+		defer spendDone.Done()
+		f.RunSpend(ctx)
+	}()
+	defer spendDone.Wait()
 	baseURL, _ := f.cpa.Endpoint()
 	f.events.Add("info", "被同步端启动，主端 %s，本机 CPA %s%s", f.cfg.Follower.MasterURL, baseURL, dryRunNote(f.cfg.Follower.DryRun))
 	if !f.cpa.Configured() {
@@ -623,6 +635,7 @@ func (f *Follower) adminStatus(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Unlock()
 	response["events"] = f.events.Recent(60)
 	response["backups"] = f.backups.List()
+	response["spend"] = f.spend.Status()
 	web.JSON(w, http.StatusOK, response)
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/CHIMOOO/cpa-sync/internal/cpa"
 	"github.com/CHIMOOO/cpa-sync/internal/panel"
 	"github.com/CHIMOOO/cpa-sync/internal/secure"
+	"github.com/CHIMOOO/cpa-sync/internal/spend"
 	"github.com/CHIMOOO/cpa-sync/internal/state"
 	"github.com/CHIMOOO/cpa-sync/internal/syncapi"
 	"github.com/CHIMOOO/cpa-sync/internal/web"
@@ -36,6 +37,10 @@ type Master struct {
 	events    *state.Events
 	version   string
 	installer []byte
+	// spendBook holds every relay's latest spend; spend tracks this master's
+	// own exchange with its plugin.
+	spendBook *spend.Book
+	spend     *spend.Tracker
 
 	collectMu sync.Mutex
 
@@ -64,7 +69,9 @@ func New(cfg *config.Config, version string, installer []byte) (*Master, error) 
 		installer: installer,
 		changed:   make(chan struct{}),
 		followers: map[string]*syncapi.FollowerStatus{},
+		spendBook: spend.OpenBook(filepath.Join(cfg.DataDir, "spend.json")),
 	}
+	m.spend = spend.NewTracker(m.events, cfg.SpendEvery(), false)
 	latest, err := m.revisions.Latest()
 	if err != nil {
 		return nil, fmt.Errorf("read revisions: %w", err)
@@ -76,8 +83,15 @@ func New(cfg *config.Config, version string, installer []byte) (*Master, error) 
 
 func (m *Master) followersPath() string { return filepath.Join(m.cfg.DataDir, "followers.json") }
 
-// Run collects on an interval until ctx ends.
+// Run collects on an interval, and exchanges spend on another, until ctx ends.
 func (m *Master) Run(ctx context.Context) {
+	var spendDone sync.WaitGroup
+	spendDone.Add(1)
+	go func() {
+		defer spendDone.Done()
+		m.RunSpend(ctx)
+	}()
+	defer spendDone.Wait()
 	baseURL, _ := m.cpa.Endpoint()
 	if m.cpa.Configured() {
 		m.events.Add("info", "主端启动，监听 %s，读取本机 CPA %s", m.cfg.Listen, baseURL)
@@ -257,6 +271,7 @@ func (m *Master) Handler(auth *web.Auth) http.Handler {
 	mux.HandleFunc("/download/cpa-sync", m.serveBinary)
 	mux.HandleFunc(syncapi.PathSnapshot, m.serveSnapshot)
 	mux.HandleFunc(syncapi.PathReport, m.receiveReport)
+	mux.HandleFunc(syncapi.PathSpend, m.receiveSpend)
 
 	mux.HandleFunc("/api/admin/login", auth.Login)
 	mux.HandleFunc("/api/admin/logout", auth.Logout)
@@ -482,6 +497,7 @@ func (m *Master) adminStatus(w http.ResponseWriter, r *http.Request) {
 		"install_master":  installCommand(publicURL, "master", ""),
 		"install_command": installCommand(publicURL, "follower", m.cfg.SyncSecret),
 		"strip":           m.cfg.Master.Strip,
+		"spend":           m.spendView(),
 	})
 }
 
@@ -522,5 +538,6 @@ func (m *Master) adminForgetFollower(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Unlock()
 	_ = state.WriteJSON(m.followersPath(), snapshot)
+	m.spendBook.Forget(body.Node)
 	web.JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

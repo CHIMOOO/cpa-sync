@@ -14,7 +14,41 @@ import (
 const (
 	PathSnapshot = "/api/sync/snapshot"
 	PathReport   = "/api/sync/report"
+	PathSpend    = "/api/sync/spend"
 )
+
+// SpendUsage is one spend cap's cost on one relay in its current cycle, as
+// the plugin's GET /account-spend-caps/usage reports it.
+type SpendUsage struct {
+	ID            string    `json:"id"`
+	CycleStart    time.Time `json:"cycle_start"`
+	LocalUSD      float64   `json:"local_usd"`
+	LocalRequests int64     `json:"local_requests"`
+}
+
+// SpendReport is what a follower posts to PathSpend: its own plugin's usage.
+// Supported is false when that plugin has no spend cap routes.
+type SpendReport struct {
+	Node      string       `json:"node"`
+	At        time.Time    `json:"at"`
+	Supported bool         `json:"supported"`
+	Caps      []SpendUsage `json:"caps"`
+}
+
+// SpendRemote is the other relays' spend for one cap and cycle, in the shape
+// of the plugin's PUT /account-spend-caps/remote.
+type SpendRemote struct {
+	ID         string    `json:"id"`
+	CycleStart time.Time `json:"cycle_start"`
+	RemoteUSD  float64   `json:"remote_usd"`
+	AsOf       time.Time `json:"as_of"`
+}
+
+// SpendReply is the master's sealed answer to a SpendReport.
+type SpendReply struct {
+	At   time.Time     `json:"at"`
+	Caps []SpendRemote `json:"caps"`
+}
 
 // Snapshot is one revision of the master's configuration.
 type Snapshot struct {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/CHIMOOO/cpa-sync/internal/cpa"
+	"github.com/CHIMOOO/cpa-sync/internal/spend"
 	"github.com/CHIMOOO/cpa-sync/internal/web"
 )
 
@@ -20,14 +21,25 @@ type pluginProxy struct {
 	methods []string
 	// readOnly requests never trigger a collect.
 	readOnly bool
+	// reason names a change in the log and in the new revision.
+	reason string
+	// tooOld replaces the generic message when the plugin lacks the route;
+	// a GET answered with 404 then always means an older plugin.
+	tooOld string
+	// translate turns the plugin's refusals into Chinese; nil passes them on.
+	translate func(string) string
 }
 
 var pluginRoutes = map[string]pluginProxy{
-	"/groups":         {suffix: "/groups", methods: []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete}},
-	"/credentials":    {suffix: "/credentials", methods: []string{http.MethodGet}, readOnly: true},
-	"/routes":         {suffix: "/routes", methods: []string{http.MethodGet}, readOnly: true},
-	"/access-control": {suffix: "/access-control", methods: []string{http.MethodGet, http.MethodPut}},
-	"/access-preview": {suffix: "/access-preview", methods: []string{http.MethodPost}, readOnly: true},
+	"/groups":         {suffix: "/groups", methods: []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete}, reason: "修改分组规则", translate: translatePlugin},
+	"/credentials":    {suffix: "/credentials", methods: []string{http.MethodGet}, readOnly: true, translate: translatePlugin},
+	"/routes":         {suffix: "/routes", methods: []string{http.MethodGet}, readOnly: true, translate: translatePlugin},
+	"/access-control": {suffix: "/access-control", methods: []string{http.MethodGet, http.MethodPut}, reason: "修改访问控制", translate: translatePlugin},
+	"/access-preview": {suffix: "/access-preview", methods: []string{http.MethodPost}, readOnly: true, translate: translatePlugin},
+	// Spend cap configuration is synced like the rest of the plugin's settings;
+	// the calibration offset is part of it.
+	spend.RouteCaps:      {suffix: spend.RouteCaps, methods: []string{http.MethodGet, http.MethodPut}, reason: "修改消费上限", tooOld: spend.TooOld},
+	spend.RouteCalibrate: {suffix: spend.RouteCalibrate, methods: []string{http.MethodPost}, reason: "校准消费上限", tooOld: spend.TooOld},
 }
 
 func (m *Master) pluginRoute(route pluginProxy) http.HandlerFunc {
@@ -54,14 +66,15 @@ func (m *Master) pluginRoute(route pluginProxy) http.HandlerFunc {
 		}
 		raw, err := m.cpa.PluginDo(r.Context(), r.Method, route.suffix, query, body)
 		if err != nil {
-			writePluginError(w, err)
+			if route.tooOld != "" && routeMissing(err, r.Method == http.MethodGet) {
+				web.JSON(w, http.StatusBadGateway, map[string]any{"error": route.tooOld, "unsupported": true})
+				return
+			}
+			writePluginError(w, err, route.translate)
 			return
 		}
 		if r.Method != http.MethodGet && !route.readOnly {
-			reason := "修改分组规则"
-			if route.suffix == "/access-control" {
-				reason = "修改访问控制"
-			}
+			reason := route.reason
 			m.events.Add("info", "管理页%s", reason)
 			go func() { _, _ = m.Collect(context.Background(), reason) }()
 		}
@@ -71,18 +84,35 @@ func (m *Master) pluginRoute(route pluginProxy) http.HandlerFunc {
 	}
 }
 
+// routeMissing reports a plugin without the route: CPA's "route not found",
+// or for reads any 404.
+func routeMissing(err error, read bool) bool {
+	var httpErr *cpa.HTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	if httpErr.Status == http.StatusMethodNotAllowed {
+		return true
+	}
+	return httpErr.Status == http.StatusNotFound && (read || strings.Contains(httpErr.Message(), "Management route not found"))
+}
+
 // writePluginError passes the plugin's own refusals (bad input, missing
 // group) through and reports everything else as a gateway error.
-func writePluginError(w http.ResponseWriter, err error) {
+func writePluginError(w http.ResponseWriter, err error, translate func(string) string) {
 	var httpErr *cpa.HTTPError
 	if errors.As(err, &httpErr) {
 		switch {
-		case httpErr.Status == http.StatusNotFound && strings.Contains(httpErr.Message(), "Management route not found"):
-			web.Error(w, http.StatusBadGateway, "主端插件版本太旧，没有这个功能，请升级 cpa-team-manager 插件")
+		case routeMissing(err, false):
+			web.JSON(w, http.StatusBadGateway, map[string]any{"error": "主端插件版本太旧，没有这个功能，请升级 cpa-team-manager 插件", "unsupported": true})
 		case httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden:
 			web.Error(w, http.StatusBadGateway, httpErr.Error())
 		case httpErr.Status >= 400 && httpErr.Status < 500:
-			web.Error(w, httpErr.Status, translatePlugin(httpErr.Message()))
+			message := httpErr.Message()
+			if translate != nil {
+				message = translate(message)
+			}
+			web.Error(w, httpErr.Status, message)
 		default:
 			web.Error(w, http.StatusBadGateway, httpErr.Error())
 		}

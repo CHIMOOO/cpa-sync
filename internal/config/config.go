@@ -22,6 +22,8 @@ const (
 	ModeFollower = "follower"
 
 	DefaultPluginID = "cpa-team-manager"
+
+	DefaultSpendInterval = 10 * time.Second
 )
 
 // Duration accepts Go duration strings such as "15s" or "5m" in YAML.
@@ -51,7 +53,11 @@ type Config struct {
 	AdminPassword string `yaml:"admin_password"`
 	// SyncSecret is shared by the master and every follower.
 	SyncSecret string `yaml:"sync_secret"`
-	TLS        TLS    `yaml:"tls"`
+	// SpendInterval is how often the relays exchange the spend of the
+	// plugin's account spend caps; 0 turns the exchange off. Nil (an older
+	// settings file) means DefaultSpendInterval.
+	SpendInterval *Duration `yaml:"spend_interval"`
+	TLS           TLS       `yaml:"tls"`
 
 	CPA      CPA      `yaml:"cpa"`
 	Share    Share    `yaml:"share"`
@@ -204,6 +210,10 @@ func (c *Config) applyDefaults() {
 	if c.CPA.Timeout == 0 {
 		c.CPA.Timeout = Duration(60 * time.Second)
 	}
+	if c.SpendInterval == nil {
+		every := Duration(DefaultSpendInterval)
+		c.SpendInterval = &every
+	}
 	if c.Master.CollectInterval == 0 {
 		c.Master.CollectInterval = Duration(15 * time.Second)
 	}
@@ -255,6 +265,9 @@ func (c *Config) Validate() error {
 	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
 		problems = append(problems, "tls.cert 和 tls.key 要同时填写")
 	}
+	if c.SpendInterval != nil && c.SpendInterval.D() < 0 {
+		problems = append(problems, "spend_interval 不能是负数（0 表示关闭）")
+	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
 	}
@@ -275,6 +288,14 @@ func (c *Config) CPAEndpoint() (baseURL, key string) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.CPA.BaseURL, c.CPA.ManagementKey
+}
+
+// SpendEvery is the spend exchange interval; 0 means off.
+func (c *Config) SpendEvery() time.Duration {
+	if c.SpendInterval == nil {
+		return DefaultSpendInterval
+	}
+	return c.SpendInterval.D()
 }
 
 func (c *Config) Password() string {
@@ -457,6 +478,7 @@ func Render(opts InitOptions) (string, InitOptions) {
 	fmt.Fprintf(&b, "data_dir: %s # revisions, backups and logs; a relative path is relative to this file\n", q(dataDir))
 	fmt.Fprintf(&b, "admin_password: %s # web page login\n", q(opts.AdminPassword))
 	fmt.Fprintf(&b, "sync_secret: %s # identical on the master and every follower\n", q(opts.SyncSecret))
+	fmt.Fprintf(&b, "spend_interval: %s # how often the relays exchange account spend-cap usage (cpa-team-manager v0.3.33+); 0 turns it off\n", DefaultSpendInterval)
 	fmt.Fprintf(&b, "\n# Serve HTTPS directly. Alternatively put the master behind Caddy or nginx.\ntls:\n  cert: \"\"\n  key: \"\"\n")
 	fmt.Fprintf(&b, "\n# This server's CLIProxyAPI. Both may stay empty and be filled in on the web page.\ncpa:\n  base_url: %s\n  management_key: %s # plaintext management key\n  plugin_id: %s\n  timeout: 60s\n",
 		q(opts.CPAURL), q(opts.CPAKey), DefaultPluginID)
