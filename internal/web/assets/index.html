@@ -396,10 +396,7 @@
         <span class="hint">花到「上限 − 这个数」就停，给 Google 账单的延迟留点余量</span>
       </label>
       <label>每月重置日<input id="cap-reset-day" type="number" min="1" max="28" step="1" inputmode="numeric">
-        <span class="hint">1–28 号，当天 0 点开始新周期</span>
-      </label>
-      <label>时区<input id="cap-timezone" list="cap-timezones" autocomplete="off" spellcheck="false">
-        <span class="hint">按这个时区的 0 点换周期，Google 账单用太平洋时间</span>
+        <span class="hint">1–28 号，当天太平洋时间 0 点开始新周期（Google 结算的时区）。Google AI 会员送的额度，填每月发放额度的那一天</span>
       </label>
       <div class="full field">账号 <span class="hint" id="cap-accounts-count"></span>
         <input type="search" id="cap-account-search" placeholder="搜索账号">
@@ -414,9 +411,6 @@
     </div>
   </form>
 </dialog>
-<datalist id="cap-timezones">
-  <option value="America/Los_Angeles"><option value="UTC"><option value="Asia/Shanghai"><option value="America/New_York"><option value="Europe/London"><option value="Asia/Tokyo">
-</datalist>
 
 <dialog id="calibrate-dialog">
   <form id="calibrate-form" method="dialog">
@@ -1273,7 +1267,6 @@ function openCapDialog(cap) {
   $("cap-limit").value = cap?.limit_usd ?? 90;
   $("cap-stop-before").value = cap?.stop_before_usd ?? 3;
   $("cap-reset-day").value = cap?.reset_day ?? 1;
-  $("cap-timezone").value = cap?.timezone || "America/Los_Angeles";
   $("cap-account-search").value = "";
   renderCapAccounts();
   showError("cap-dialog-error", "");
@@ -1322,16 +1315,16 @@ $("cap-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const { cap, refs } = editingCap;
   const limit = Number($("cap-limit").value), stopBefore = Number($("cap-stop-before").value), resetDay = Number($("cap-reset-day").value);
-  // Keep fields this page does not edit, such as the calibration.
+  // Keep fields this page does not edit, such as the calibration. Google bills
+  // in Pacific Time, so every cap's cycle uses it.
   const body = { ...(cap || {}), id: cap?.id || "", name: $("cap-name").value.trim(), enabled: $("cap-enabled").checked,
-    credential_refs: [...refs], limit_usd: limit, stop_before_usd: stopBefore, reset_day: resetDay, timezone: $("cap-timezone").value.trim() };
+    credential_refs: [...refs], limit_usd: limit, stop_before_usd: stopBefore, reset_day: resetDay, timezone: "America/Los_Angeles" };
   const problem = !body.name ? "请填写名称"
     : !refs.size ? "至少选一个账号"
     : refs.size > 100 ? "一个上限最多 100 个账号"
     : !(limit > 0) ? "上限要大于 0"
     : !(stopBefore >= 0 && stopBefore < limit) ? "提前停止的金额要小于上限"
-    : !(Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 28) ? "重置日只能是 1 到 28"
-    : !body.timezone ? "请填写时区" : "";
+    : !(Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 28) ? "重置日只能是 1 到 28" : "";
   if (problem) { showError("cap-dialog-error", problem); return; }
   const list = cap ? capsData.caps.map((c) => (c.id === cap.id ? body : c)) : [...capsData.caps, body];
   $("cap-save").disabled = true;
