@@ -180,7 +180,7 @@
         <div id="share-info"></div>
       </section>
       <section>
-        <h2>API Key<span id="keys-count" class="muted small"></span><span class="grow"></span><button class="primary" id="add-key">新增 API Key</button></h2>
+        <h2>API Key<span id="keys-count" class="muted small"></span><span class="grow"></span><button id="batch-keys">批量添加</button><button class="primary" id="add-key">新增 API Key</button></h2>
         <div class="toolbar"><input type="search" id="keys-search" placeholder="搜索 Key、备注、分组"></div>
         <div id="keys-error" class="notice warn hidden"></div>
         <div class="scroll"><table id="keys"></table></div>
@@ -316,6 +316,39 @@
     <div class="row" style="justify-content:flex-end;margin-top:14px">
       <button type="button" data-close="key-dialog">取消</button>
       <button type="submit" class="primary" id="key-save">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="batch-dialog">
+  <form id="batch-form" method="dialog">
+    <h3>批量添加 API Key</h3>
+    <div class="checks">
+      <label><input type="radio" name="batch-mode" value="paste" checked>粘贴已有的 Key</label>
+      <label><input type="radio" name="batch-mode" value="generate">自动生成</label>
+    </div>
+    <div class="form">
+      <label class="full" id="batch-paste-field">Key（每行一个，后面可以加空格或逗号写备注）
+        <textarea id="batch-text" rows="8" spellcheck="false" placeholder="sk-aaaaaaaa 张三&#10;sk-bbbbbbbb,李四&#10;sk-cccccccc"></textarea>
+        <span class="hint" id="batch-count"></span>
+      </label>
+      <label class="full hidden" id="batch-number-field">生成数量
+        <input id="batch-number" type="number" min="1" max="500" step="1" value="10">
+      </label>
+      <label class="full"><span id="batch-label-title"></span>
+        <input id="batch-label" maxlength="190" placeholder="例如：研发部">
+      </label>
+      <div class="full field">分组（全部 Key 都加入选中的分组）
+        <div id="batch-groups" class="checks"></div>
+      </div>
+      <label class="full">订阅计划
+        <select id="batch-plan"></select>
+      </label>
+    </div>
+    <div id="batch-dialog-error" class="notice err hidden"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" data-close="batch-dialog">取消</button>
+      <button type="submit" class="primary" id="batch-save">添加</button>
     </div>
   </form>
 </dialog>
@@ -756,18 +789,25 @@ function showText(title, note, text) {
 }
 $("text-copy").addEventListener("click", () => copyText($("text-value").textContent));
 
+function groupChecks(selected) {
+  return (keysData?.groups || []).map((g) =>
+    `<label><input type="checkbox" value="${esc(g.id)}" ${selected.has(g.id) ? "checked" : ""}>${esc(g.name)}${g.disabled ? ' <span class="muted">(已停用)</span>' : ""}</label>`).join("") ||
+    '<span class="muted">还没有分组，可以在「分组规则」里新建</span>';
+}
+function planOptions(selected) {
+  return `<option value="">不绑定</option>` + (keysData?.plans || []).map((p) =>
+    `<option value="${esc(p.id)}" ${selected === p.id ? "selected" : ""}>${esc(p.name || p.id)}</option>`).join("");
+}
+const checkedValues = (id) => [...$(id).querySelectorAll("input:checked")].map((input) => input.value);
+
 function openKeyDialog(key) {
   editingKey = key || null;
   $("key-dialog-title").textContent = key ? `编辑 ${key.label || key.preview}` : "新增 API Key";
   $("key-field").classList.toggle("hidden", !!key);
   $("key-value").value = "";
   $("key-label").value = key?.label || "";
-  const selected = new Set(key?.group_ids || []);
-  $("key-groups").innerHTML = (keysData?.groups || []).map((g) =>
-    `<label><input type="checkbox" value="${esc(g.id)}" ${selected.has(g.id) ? "checked" : ""}>${esc(g.name)}${g.disabled ? ' <span class="muted">(已停用)</span>' : ""}</label>`).join("") ||
-    '<span class="muted">还没有分组，可以在「分组规则」里新建</span>';
-  $("key-plan").innerHTML = `<option value="">不绑定</option>` + (keysData?.plans || []).map((p) =>
-    `<option value="${esc(p.id)}" ${key?.plan_id === p.id ? "selected" : ""}>${esc(p.name || p.id)}</option>`).join("");
+  $("key-groups").innerHTML = groupChecks(new Set(key?.group_ids || []));
+  $("key-plan").innerHTML = planOptions(key?.plan_id);
   showError("key-dialog-error", "");
   $("key-dialog").showModal();
 }
@@ -775,7 +815,7 @@ $("add-key").addEventListener("click", () => openKeyDialog(null));
 $("key-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const body = { label: $("key-label").value.trim(), plan_id: $("key-plan").value };
-  if (keysData?.groups?.length) body.group_ids = [...$("key-groups").querySelectorAll("input:checked")].map((input) => input.value);
+  if (keysData?.groups?.length) body.group_ids = checkedValues("key-groups");
   $("key-save").disabled = true;
   try {
     if (editingKey) {
@@ -793,6 +833,73 @@ $("key-form").addEventListener("submit", async (event) => {
     showError("key-dialog-error", error.message);
   } finally {
     $("key-save").disabled = false;
+  }
+});
+
+/* ---------- batch add ---------- */
+const batchMode = () => document.querySelector("input[name=batch-mode]:checked").value;
+
+// One key per line; whatever follows the first space or comma is its label.
+function parseBatch(text) {
+  const entries = [];
+  text.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line) return;
+    const [, key, label] = line.match(/^([^\s,，]*)[\s,，]*(.*)$/);
+    if (!key) throw new Error(`第 ${i + 1} 行没有 Key`);
+    if (/(^|[\s,，])sk-[^\s,，]{5,}/.test(label)) throw new Error(`第 ${i + 1} 行有多个 Key，请每行只写一个`);
+    if (key.length < 8 || key.length > 256) throw new Error(`第 ${i + 1} 行的 Key 长度需在 8 到 256 个字符之间`);
+    entries.push({ key, label });
+  });
+  return entries;
+}
+
+function renderBatchMode() {
+  const generate = batchMode() === "generate";
+  $("batch-paste-field").classList.toggle("hidden", generate);
+  $("batch-number-field").classList.toggle("hidden", !generate);
+  $("batch-number").disabled = !generate;
+  $("batch-label-title").textContent = generate ? "备注（生成多个时自动加序号，例如 研发部-1）" : "默认备注（用于没有单独写备注的 Key）";
+  const lines = $("batch-text").value.split("\n").filter((line) => line.trim()).length;
+  $("batch-count").textContent = lines ? `共 ${lines} 行` : "";
+  showError("batch-dialog-error", "");
+}
+document.querySelectorAll("input[name=batch-mode]").forEach((input) => input.addEventListener("change", renderBatchMode));
+$("batch-text").addEventListener("input", renderBatchMode);
+
+$("batch-keys").addEventListener("click", () => {
+  $("batch-form").reset();
+  $("batch-groups").innerHTML = groupChecks(new Set());
+  $("batch-plan").innerHTML = planOptions("");
+  renderBatchMode();
+  $("batch-dialog").showModal();
+});
+$("batch-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("batch-save").disabled = true;
+  showError("batch-dialog-error", "");
+  try {
+    const label = $("batch-label").value.trim();
+    let entries;
+    if (batchMode() === "generate") {
+      const count = Number($("batch-number").value);
+      entries = Array.from({ length: count }, (_, i) => ({ key: "", label: label && count > 1 ? `${label}-${i + 1}` : label }));
+    } else {
+      entries = parseBatch($("batch-text").value).map((entry) => ({ key: entry.key, label: entry.label || label }));
+      if (!entries.length) throw new Error("请粘贴至少一个 Key");
+    }
+    const result = await api("POST", "/api/admin/keys/batch", { entries, group_ids: checkedValues("batch-groups"), plan_id: $("batch-plan").value });
+    if (!result.created.length) throw new Error(`这 ${result.skipped.length} 个 Key 都已经存在，没有添加`);
+    $("batch-dialog").close();
+    const notes = [`已添加 ${result.created.length} 个，正在同步到所有内网节点。`];
+    if (result.skipped.length) notes.push(`跳过 ${result.skipped.length} 个重复或已存在的 Key。`);
+    if (result.warnings.length) notes.push(`注意：${result.warnings.join("；")}`);
+    showText("批量添加完成", notes.join(""), result.created.map((k) => k.label ? `${k.key}\t${k.label}` : k.key).join("\n"));
+    refresh(); loadKeys();
+  } catch (error) {
+    showError("batch-dialog-error", error.message);
+  } finally {
+    $("batch-save").disabled = false;
   }
 });
 

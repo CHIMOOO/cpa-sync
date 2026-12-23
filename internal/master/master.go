@@ -279,6 +279,7 @@ func (m *Master) Handler(auth *web.Auth) http.Handler {
 	mux.HandleFunc("/api/admin/collect", auth.Require(m.adminCollect))
 	mux.HandleFunc("/api/admin/followers/forget", auth.Require(m.adminForgetFollower))
 	mux.HandleFunc("/api/admin/keys", auth.Require(m.adminKeys))
+	mux.HandleFunc("/api/admin/keys/batch", auth.Require(m.adminBatchKeys))
 	mux.HandleFunc("/api/admin/keys/reveal", auth.Require(m.adminRevealKey))
 	settings := &panel.Settings{Cfg: m.cfg, CPA: m.cpa, Events: m.events, Changed: func() {
 		_, _ = m.Collect(context.Background(), "修改 CPA 连接")

@@ -359,12 +359,13 @@ func (c *Client) PluginSetLabel(ctx context.Context, scope, label string) error 
 	return c.doJSON(ctx, http.MethodPost, c.pluginPath("/keys/label"), map[string]any{"scope": scope, "label": label}, nil)
 }
 
-func (c *Client) PluginSetKeyGroups(ctx context.Context, scope string, groupIDs []string) error {
+// PluginSetKeyGroups replaces the groups of every key in scopes.
+func (c *Client) PluginSetKeyGroups(ctx context.Context, scopes, groupIDs []string) error {
 	if groupIDs == nil {
 		groupIDs = []string{}
 	}
 	return c.doJSON(ctx, http.MethodPut, c.pluginPath("/keys/groups"),
-		map[string]any{"scopes": []string{scope}, "group_ids": groupIDs, "mode": "replace"}, nil)
+		map[string]any{"scopes": scopes, "group_ids": groupIDs, "mode": "replace"}, nil)
 }
 
 func (c *Client) PluginBindPlan(ctx context.Context, scope, planID string) error {

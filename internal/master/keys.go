@@ -23,9 +23,10 @@ type pluginKey struct {
 }
 
 type pluginGroup struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Disabled bool   `json:"disabled"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Disabled    bool   `json:"disabled"`
+	RoutingMode string `json:"routing_mode"`
 }
 
 type pluginPlan struct {
@@ -204,7 +205,7 @@ func (m *Master) applyKeySettings(ctx context.Context, keys []string, scope stri
 		}
 	}
 	if body.GroupIDs != nil {
-		if err := m.cpa.PluginSetKeyGroups(ctx, scope, *body.GroupIDs); err != nil {
+		if err := m.cpa.PluginSetKeyGroups(ctx, []string{scope}, *body.GroupIDs); err != nil {
 			warnings = append(warnings, "分组："+err.Error())
 		}
 	}
