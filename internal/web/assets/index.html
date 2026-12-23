@@ -65,8 +65,8 @@
   input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   pre, code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
   pre { background: var(--code); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; margin: 8px 0; }
-  .key { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; word-break: break-all; cursor: pointer; }
-  .key:hover { color: var(--accent); }
+  button.key { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; word-break: break-all; text-align: left; border: 0; background: none; padding: 0; border-radius: 4px; }
+  button.key:hover { color: var(--accent); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; margin-top: 8px; }
   .form label, .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -80,7 +80,14 @@
   .picklist .item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .picklist .head { position: sticky; top: 0; background: var(--code); padding: 4px 10px; font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; z-index: 1; }
   .picklist .head .grow { flex: 1; }
-  .picklist select { padding: 2px 6px; font-size: 12px; }
+  .picklist .item label { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; color: var(--text); font-size: 13px; cursor: pointer; }
+  .picklist .head label { display: flex; flex-direction: row; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+  .picklist .item .name { min-width: 0; overflow-wrap: anywhere; }
+  .picklist button.deny { flex: none; padding: 1px 10px; font-size: 12px; }
+  .picklist button.deny[aria-pressed=true] { background: var(--err-bg); color: var(--err); border-color: var(--err); }
+  .picklist [data-state=allow] { background: var(--accent-soft); }
+  .picklist [data-state=deny] .name { text-decoration: line-through; color: var(--muted); }
+  #g-accounts { max-height: 320px; }
   .switch { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
   .switch input { margin-top: 4px; }
   .notice { padding: 9px 12px; border-radius: 8px; margin: 8px 0; }
@@ -104,6 +111,10 @@
   dialog.wide { width: min(780px, 96vw); }
   dialog::backdrop { background: rgba(0,0,0,.35); }
   dialog h3 { margin-top: 0; }
+  /* Long dialogs keep their error and buttons in view. */
+  dialog .foot { position: sticky; bottom: -16px; z-index: 2; margin: 14px 0 -16px; padding: 10px 0 16px; background: var(--panel); border-top: 1px solid var(--line); }
+  dialog .foot .row { justify-content: flex-end; }
+  dialog .foot .notice { margin-top: 0; }
   .meter { height: 5px; background: var(--chip); border-radius: 3px; margin: 4px 0 3px; overflow: hidden; max-width: 240px; }
   .meter > span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
   .meter.warn > span { background: var(--warn); }
@@ -118,7 +129,17 @@
     nav.tabs { padding: 0 6px; }
     .form { grid-template-columns: 1fr; }
     th.optional, td.optional { display: none; }
-    .scroll table { min-width: 600px; }
+    .scroll table:not(.stack) { min-width: 600px; }
+    /* Rows become cards, so their buttons are not hidden off screen. */
+    table.stack, table.stack tbody { display: block; }
+    .stack tr { display: block; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+    .stack tr:has(> th) { display: none; }
+    .stack td, .stack td.optional { display: block; border: 0; padding: 3px 0; }
+    .stack td[data-label] { position: relative; padding-left: 78px; min-height: 28px; }
+    .stack td[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 4px; color: var(--muted); font-size: 12px; }
+    .stack td.actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; }
+    .stack td.actions button { margin-left: 0; }
+    .toolbar input[type=search] { max-width: none; }
   }
 </style>
 </head>
@@ -153,7 +174,7 @@
       <div id="master-overview" class="hidden">
         <section>
           <h2>内网节点<span class="grow"></span><button id="collect">立即读取主端 CPA</button></h2>
-          <div class="scroll"><table id="followers"></table></div>
+          <div class="scroll"><table id="followers" class="stack"></table></div>
           <details style="margin-top:10px">
             <summary>添加内网节点</summary>
             <p class="small muted">在内网服务器上以 root 运行下面这行命令。程序从本主端下载，内网机器不需要访问 GitHub；内网节点只向主端发起连接，不需要开放入站端口。装好后打开内网节点的页面，在「设置」里填写内网 CPA 的地址和管理密钥（也可以在命令最后加 <code>--cpa-key '管理密钥'</code> 一次填好）。</p>
@@ -183,7 +204,7 @@
         <h2>API Key<span id="keys-count" class="muted small"></span><span class="grow"></span><button id="batch-keys">批量添加</button><button class="primary" id="add-key">新增 API Key</button></h2>
         <div class="toolbar"><input type="search" id="keys-search" placeholder="搜索 Key、备注、分组"></div>
         <div id="keys-error" class="notice warn hidden"></div>
-        <div class="scroll"><table id="keys"></table></div>
+        <div class="scroll"><table id="keys" class="stack"></table></div>
         <p class="small muted">点 Key 直接复制。在这里或主端 CPA 面板里修改 Key、分组、订阅后，几秒内会生成新版本并同步到所有内网节点。</p>
       </section>
     </div>
@@ -197,7 +218,8 @@
       </section>
       <section>
         <h2>分组<span id="groups-count" class="muted small"></span><span class="grow"></span><button class="primary" id="add-group">新建分组</button></h2>
-        <div class="scroll"><table id="groups"></table></div>
+        <div class="toolbar"><input type="search" id="groups-search" placeholder="搜索分组、账号名称、Key、备注"></div>
+        <div class="scroll"><table id="groups" class="stack"></table></div>
         <p class="small muted">分组规则改的是主端插件，保存后几秒内同步到所有内网节点。账号是各台 CPA 自己的登录凭证：内网 CPA 要有同名的账号文件，规则才会在内网生效，否则内网节点的同步结果里会提示缺少哪些账号。</p>
       </section>
     </div>
@@ -206,21 +228,22 @@
       <section>
         <h2>消费上限<span id="caps-count" class="muted small"></span><span class="grow"></span><button class="primary" id="add-cap">新建消费上限</button></h2>
         <div id="caps-notice"></div>
-        <div class="scroll" id="caps-table"><table id="caps"></table></div>
+        <div class="scroll" id="caps-table"><table id="caps" class="stack"></table></div>
         <p class="small muted" id="caps-hint"></p>
       </section>
       <section>
         <h2>账号<span id="accounts-count" class="muted small"></span><span class="grow"></span><button id="reload-accounts">刷新</button></h2>
-        <div class="toolbar"><input type="search" id="accounts-search" placeholder="搜索账号、提供商、分组"></div>
-        <div class="scroll"><table id="accounts"></table></div>
-        <p class="small muted">这里列的是主端 CPA 的上游账号。点「调整分组」把账号放进或移出分组；「按提供商」表示分组选了这个提供商的全部账号，要在分组里修改。</p>
+        <div class="toolbar"><input type="search" id="accounts-search" placeholder="搜索账号名称、提供商、分组"></div>
+        <div class="scroll"><table id="accounts" class="stack"></table></div>
+        <p class="small muted hidden" id="accounts-unnamed"></p>
+        <p class="small muted">这里列的是主端 CPA 的上游账号。点「调整分组」把账号放进或移出分组；接口 Key 按 CPA 里的名称放进分组，换密钥不影响分组。「按提供商」表示分组选了这个提供商的全部账号，要在分组里修改。</p>
       </section>
     </div>
 
     <div data-panel="revisions" class="hidden">
       <section>
         <h2>版本记录</h2>
-        <div class="scroll"><table id="revisions"></table></div>
+        <div class="scroll"><table id="revisions" class="stack"></table></div>
       </section>
     </div>
 
@@ -293,9 +316,9 @@
   </main>
 </div>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
-<dialog id="key-dialog">
+<dialog id="key-dialog" aria-labelledby="key-dialog-title">
   <form id="key-form" method="dialog">
     <h3 id="key-dialog-title">新增 API Key</h3>
     <div class="form">
@@ -312,17 +335,19 @@
         <select id="key-plan"></select>
       </label>
     </div>
-    <div id="key-dialog-error" class="notice err hidden"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px">
-      <button type="button" data-close="key-dialog">取消</button>
-      <button type="submit" class="primary" id="key-save">保存</button>
+    <div class="foot">
+      <div id="key-dialog-error" class="notice err hidden"></div>
+      <div class="row">
+        <button type="button" data-close="key-dialog">取消</button>
+        <button type="submit" class="primary" id="key-save">保存</button>
+      </div>
     </div>
   </form>
 </dialog>
 
-<dialog id="batch-dialog">
+<dialog id="batch-dialog" aria-labelledby="batch-dialog-title">
   <form id="batch-form" method="dialog">
-    <h3>批量添加 API Key</h3>
+    <h3 id="batch-dialog-title">批量添加 API Key</h3>
     <div class="checks">
       <label><input type="radio" name="batch-mode" value="paste" checked>粘贴已有的 Key</label>
       <label><input type="radio" name="batch-mode" value="generate">自动生成</label>
@@ -345,15 +370,17 @@
         <select id="batch-plan"></select>
       </label>
     </div>
-    <div id="batch-dialog-error" class="notice err hidden"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px">
-      <button type="button" data-close="batch-dialog">取消</button>
-      <button type="submit" class="primary" id="batch-save">添加</button>
+    <div class="foot">
+      <div id="batch-dialog-error" class="notice err hidden"></div>
+      <div class="row">
+        <button type="button" data-close="batch-dialog">取消</button>
+        <button type="submit" class="primary" id="batch-save">添加</button>
+      </div>
     </div>
   </form>
 </dialog>
 
-<dialog id="text-dialog">
+<dialog id="text-dialog" aria-labelledby="text-title">
   <h3 id="text-title">API Key</h3>
   <p class="small muted" id="text-note"></p>
   <pre id="text-value"></pre>
@@ -363,7 +390,7 @@
   </div>
 </dialog>
 
-<dialog id="group-dialog" class="wide">
+<dialog id="group-dialog" class="wide" aria-labelledby="group-dialog-title">
   <form id="group-form" method="dialog">
     <h3 id="group-dialog-title">新建分组</h3>
     <div class="form">
@@ -379,9 +406,11 @@
         <label><input type="checkbox" id="g-disabled">停用这个分组</label>
         <label title="这个分组允许的模型，在 Key 的其他分组里被禁止时仍然可用"><input type="checkbox" id="g-override">放开其他分组禁止的模型</label>
       </div>
-      <div class="full field">账号 <span class="hint">每个账号选「可用」或「禁用」，不选的不受这个分组影响。一个都不选可用时，分组只按下面的路由规则授权；路由规则也没有的话，分组里的 Key 不能用任何账号。</span>
-        <input type="search" id="g-account-search" placeholder="搜索账号">
+      <div class="full field">账号 <span class="hint">勾选的账号可用；要明确排除某个账号，点「禁用」；都不选的不受这个分组影响。一个都不勾选时，分组只按下面的路由规则授权；路由规则也没有的话，分组里的 Key 不能用任何账号。</span>
+        <div class="toolbar" style="margin:0"><input type="search" id="g-account-search" placeholder="搜索账号名称、提供商">
+          <span class="checks"><label><input type="checkbox" id="g-only-selected">只看已选</label></span><span class="hint" id="g-accounts-count" role="status"></span></div>
         <div id="g-accounts" class="picklist"></div>
+        <span class="hint hidden" id="g-unnamed"></span>
       </div>
       <label>允许的模型（一行一个，留空不限）
         <textarea id="g-models" placeholder="claude-sonnet-4-5&#10;gpt-5*"></textarea>
@@ -397,28 +426,32 @@
         <div id="g-keys" class="picklist"></div>
       </div>
     </div>
-    <div id="group-dialog-error" class="notice err hidden"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px">
-      <button type="button" data-close="group-dialog">取消</button>
-      <button type="submit" class="primary" id="group-save">保存</button>
+    <div class="foot">
+      <div id="group-dialog-error" class="notice err hidden"></div>
+      <div class="row">
+        <button type="button" data-close="group-dialog">取消</button>
+        <button type="submit" class="primary" id="group-save">保存</button>
+      </div>
     </div>
   </form>
 </dialog>
 
-<dialog id="account-dialog">
+<dialog id="account-dialog" aria-labelledby="account-dialog-title">
   <form id="account-form" method="dialog">
     <h3 id="account-dialog-title">调整分组</h3>
     <p class="small muted">勾选的分组可以使用这个账号。</p>
     <div id="account-groups" class="picklist"></div>
-    <div id="account-dialog-error" class="notice err hidden"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px">
-      <button type="button" data-close="account-dialog">取消</button>
-      <button type="submit" class="primary" id="account-save">保存</button>
+    <div class="foot">
+      <div id="account-dialog-error" class="notice err hidden"></div>
+      <div class="row">
+        <button type="button" data-close="account-dialog">取消</button>
+        <button type="submit" class="primary" id="account-save">保存</button>
+      </div>
     </div>
   </form>
 </dialog>
 
-<dialog id="cap-dialog" class="wide">
+<dialog id="cap-dialog" class="wide" aria-labelledby="cap-dialog-title">
   <form id="cap-form" method="dialog">
     <h3 id="cap-dialog-title">新建消费上限</h3>
     <div class="form">
@@ -432,20 +465,22 @@
         <span class="hint">1–28 号，当天太平洋时间 0 点开始新周期（Google 结算的时区）。Google AI 会员送的额度，填每月发放额度的那一天</span>
       </label>
       <div class="full field">账号 <span class="hint" id="cap-accounts-count"></span>
-        <input type="search" id="cap-account-search" placeholder="搜索账号">
+        <input type="search" id="cap-account-search" placeholder="搜索账号名称、提供商">
         <div id="cap-accounts" class="picklist"></div>
-        <span class="hint">共用一个 Google 结算账号的几个账号放进同一个上限。一个账号只能在一个上限里。</span>
+        <span class="hint">共用一个 Google 结算账号的几个账号放进同一个上限。一个账号只能在一个上限里。消费上限按密钥记账，接口 Key 换了密钥后要在这里重新勾选。</span>
       </div>
     </div>
-    <div id="cap-dialog-error" class="notice err hidden"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px">
-      <button type="button" data-close="cap-dialog">取消</button>
-      <button type="submit" class="primary" id="cap-save">保存</button>
+    <div class="foot">
+      <div id="cap-dialog-error" class="notice err hidden"></div>
+      <div class="row">
+        <button type="button" data-close="cap-dialog">取消</button>
+        <button type="submit" class="primary" id="cap-save">保存</button>
+      </div>
     </div>
   </form>
 </dialog>
 
-<dialog id="calibrate-dialog">
+<dialog id="calibrate-dialog" aria-labelledby="calibrate-title">
   <form id="calibrate-form" method="dialog">
     <h3 id="calibrate-title">校准</h3>
     <p class="small muted">在 Google AI Studio 里查这组账号本周期花了多少，填在下面。校准值存在配置里，所有中转站共用一份，只算一次；之后各中转站的新消费在它上面继续累加。AI Studio 的数字会晚几分钟，最好在用量少的时候校准。</p>
@@ -453,15 +488,17 @@
     <label class="field">AI Studio 显示的已用金额（美元）
       <input id="calibrate-amount" type="number" min="0" step="0.01" inputmode="decimal" required>
     </label>
-    <div id="calibrate-error" class="notice err hidden"></div>
-    <div class="row" style="justify-content:flex-end;margin-top:14px">
-      <button type="button" data-close="calibrate-dialog">取消</button>
-      <button type="submit" class="primary" id="calibrate-save">校准</button>
+    <div class="foot">
+      <div id="calibrate-error" class="notice err hidden"></div>
+      <div class="row">
+        <button type="button" data-close="calibrate-dialog">取消</button>
+        <button type="submit" class="primary" id="calibrate-save">校准</button>
+      </div>
     </div>
   </form>
 </dialog>
 
-<dialog id="preview-dialog" class="wide">
+<dialog id="preview-dialog" class="wide" aria-labelledby="preview-title">
   <h3 id="preview-title">分组能用什么</h3>
   <div id="preview-body"></div>
   <div class="row" style="justify-content:flex-end;margin-top:14px">
@@ -567,7 +604,7 @@ document.addEventListener("click", (event) => {
 function tabList() { return TABS[status?.mode] || TABS.master; }
 function renderTabs() {
   $("tabs").innerHTML = tabList().map(([id, name]) =>
-    `<a href="#${id}" data-tab="${id}" class="${id === tab ? "active" : ""}">${esc(name)}${id === "settings" && status && !status.cpa_configured ? '<span class="dot" title="还没有连接 CPA"></span>' : ""}</a>`).join("");
+    `<a href="#${id}" data-tab="${id}" class="${id === tab ? "active" : ""}"${id === tab ? ' aria-current="page"' : ""}>${esc(name)}${id === "settings" && status && !status.cpa_configured ? '<span class="dot" title="还没有连接 CPA"></span>' : ""}</a>`).join("");
 }
 function showTab(name) {
   if (!tabList().some(([id]) => id === name)) name = "overview";
@@ -647,16 +684,16 @@ function renderMaster(s) {
   $("followers").innerHTML = `<tr><th>节点</th><th>状态</th><th>已同步版本</th><th class="optional">插件</th><th>最后联系</th><th>说明</th><th></th></tr>` +
     (s.followers.map((f) => `<tr>
       <td><b>${esc(f.node)}</b><div class="small muted">${esc(f.remote_addr)}</div></td>
-      <td>${statusBadge(f.status)} ${f.online ? "" : '<span class="badge err">离线</span>'}</td>
-      <td>#${esc(f.applied_revision)} ${f.behind ? '<span class="badge warn">未最新</span>' : ""}</td>
-      <td class="optional small">${esc(f.plugin_version || "—")}</td>
-      <td>${time(f.last_seen)}</td>
-      <td class="small">${esc(f.message || "")}${(f.warnings || []).map((w) => `<div class="muted">⚠ ${esc(w)}</div>`).join("")}</td>
+      <td data-label="状态">${statusBadge(f.status)} ${f.online ? "" : '<span class="badge err">离线</span>'}</td>
+      <td data-label="已同步版本">#${esc(f.applied_revision)} ${f.behind ? '<span class="badge warn">未最新</span>' : ""}</td>
+      <td data-label="插件" class="optional small">${esc(f.plugin_version || "—")}</td>
+      <td data-label="最后联系">${time(f.last_seen)}</td>
+      <td data-label="说明" class="small">${esc(f.message || "")}${(f.warnings || []).map((w) => `<div class="muted">⚠ ${esc(w)}</div>`).join("")}</td>
       <td class="actions"><button class="danger" data-forget="${esc(f.node)}">移除</button></td></tr>`).join("") ||
       `<tr><td colspan="7" class="muted">还没有内网节点。展开下面的「添加内网节点」获取安装命令。</td></tr>`);
   $("install-command").textContent = s.install_command;
   $("revisions").innerHTML = `<tr><th>版本</th><th>时间</th><th>Key</th><th>变化</th></tr>` + ((s.revisions || []).map((r) =>
-    `<tr><td>#${esc(r.revision)}</td><td>${time(r.created_at)}</td><td>${esc(r.api_key_count)}</td><td class="small">${describeChanges(r.changes, r)}${r.plugin_note ? `<div class="muted">${esc(r.plugin_note)}</div>` : ""}</td></tr>`).join("") ||
+    `<tr><td><b>#${esc(r.revision)}</b></td><td data-label="时间">${time(r.created_at)}</td><td data-label="Key">${esc(r.api_key_count)}</td><td data-label="变化" class="small">${describeChanges(r.changes, r)}${r.plugin_note ? `<div class="muted">${esc(r.plugin_note)}</div>` : ""}</td></tr>`).join("") ||
     `<tr><td colspan="4" class="muted">还没有版本</td></tr>`);
 }
 $("followers").addEventListener("click", async (event) => {
@@ -721,7 +758,7 @@ function renderShareInfo() {
   $("share-info").innerHTML = `<div class="share">
     <span class="muted">CPA 主站</span><span>${s.site_url ? `<a href="${esc(s.site_url)}" target="_blank" rel="noopener">${esc(s.site_url)}</a>` : '<span class="muted">未设置</span>'}</span>
     <span class="muted">统计面板</span><span>${s.stats_url ? `<a href="${esc(s.stats_url)}" target="_blank" rel="noopener">${esc(s.stats_url)}</a> <span class="small muted">用户选「API Key View」贴自己的 Key 查用量</span>` : '<span class="muted">未设置</span>'}</span>
-    ${s.stats_password ? `<span class="muted">统计面板管理密码</span><span><span class="key" data-copy="${esc(s.stats_password)}" title="点击复制">${esc(s.stats_password)}</span> <span class="small muted">只给你自己，不会复制给用户</span></span>` : ""}
+    ${s.stats_password ? `<span class="muted">统计面板管理密码</span><span><button type="button" class="key" data-copy="${esc(s.stats_password)}" title="点击复制">${esc(s.stats_password)}</button> <span class="small muted">只给你自己，不会复制给用户</span></span>` : ""}
   </div>`;
 }
 
@@ -734,8 +771,10 @@ function userMessage(key) {
   return parts.join("\n");
 }
 
+const LOADING = '<tr><td class="muted">正在读取…</td></tr>';
 async function loadKeys() {
   renderShareInfo();
+  if (!keysData) $("keys").innerHTML = LOADING;
   try {
     keysData = await api("GET", "/api/admin/keys");
   } catch (error) {
@@ -755,10 +794,10 @@ function renderKeys() {
   $("keys-count").textContent = keysData.keys.length ? `${keysData.keys.length} 个` : "";
   $("keys").innerHTML = `<tr><th>Key</th><th>备注</th><th>分组</th><th class="optional">订阅</th><th></th></tr>` +
     (rows.map((k) => `<tr>
-      <td><span class="key" data-copy="${esc(k.key)}" title="点击复制">${esc(k.key)}</span></td>
-      <td>${esc(k.label || "")}</td>
-      <td>${(k.group_ids || []).map((id) => `<span class="chip">${esc(groupName.get(id) || id)}</span>`).join("") || '<span class="muted">—</span>'}</td>
-      <td class="optional">${esc(k.plan_name || "—")}</td>
+      <td><button type="button" class="key" data-copy="${esc(k.key)}" title="点击复制">${esc(k.key)}</button></td>
+      <td data-label="备注">${k.label ? esc(k.label) : '<span class="muted">—</span>'}</td>
+      <td data-label="分组">${(k.group_ids || []).map((id) => `<span class="chip">${esc(groupName.get(id) || id)}</span>`).join("") || '<span class="muted">—</span>'}</td>
+      <td data-label="订阅" class="optional">${esc(k.plan_name || "—")}</td>
       <td class="actions">
         <button data-share="${esc(k.scope)}" title="接口地址、Key 和查用量的方法">复制给用户</button>
         <button data-edit="${esc(k.scope)}">编辑</button>
@@ -905,6 +944,7 @@ $("batch-form").addEventListener("submit", async (event) => {
 
 /* ---------- groups and accounts ---------- */
 async function loadPlugin() {
+  if (!plugin) $("groups").innerHTML = $("accounts").innerHTML = LOADING;
   const results = await Promise.allSettled([
     api("GET", "/api/admin/plugin/groups"),
     api("GET", "/api/admin/plugin/credentials"),
@@ -931,15 +971,58 @@ async function loadPlugin() {
   renderCaps();
 }
 
-function credentialMap() { return new Map((plugin?.credentials || []).map((c) => [c.ref, c])); }
+const COMPATIBLE = "openai-compatible-";
+const providerKey = (p) => `${p.source}|${p.provider}`;
+const providerLabel = (provider) => String(provider || "").startsWith(COMPATIBLE) ? provider.slice(COMPATIBLE.length) : provider;
+const SOURCE_NAMES = { "ai-providers": "接口 Key", "auth-files": "登录文件" };
+const providerName = (p) => `${providerLabel(p.provider)}${p.source ? `（${SOURCE_NAMES[p.source] || p.source}）` : ""}`;
+
+// A connection is one named entry on CPA's AI provider page and the keys it
+// holds now. Groups refer to it by name, so replacing a key keeps them valid.
+function credentialConnections() {
+  const connections = new Map();
+  for (const c of plugin?.credentials || []) {
+    if (!c.connection_ref) continue;
+    if (!connections.has(c.connection_ref)) connections.set(c.connection_ref, { ref: c.connection_ref, source: c.source, provider: c.provider, connection_name: c.connection_name, keys: [] });
+    connections.get(c.connection_ref).keys.push(c);
+  }
+  for (const c of connections.values()) {
+    c.disabled = c.keys.every((key) => key.disabled);
+    c.unavailable = !c.disabled && c.keys.every((key) => key.disabled || key.unavailable);
+  }
+  return connections;
+}
+function credentialMap() { return new Map([...credentialConnections(), ...(plugin?.credentials || []).map((c) => [c.ref, c])]); }
+
+// Connections by name, then the accounts that have no name, share one, or are
+// already chosen on their own.
+function accountRows(chosen) {
+  const connections = credentialConnections();
+  const single = (plugin?.credentials || []).filter((c) => {
+    const connection = connections.get(c.connection_ref);
+    return !connection || connection.keys.length > 1 || chosen.has(c.ref);
+  });
+  return [...connections.values(), ...single];
+}
+// An OpenAI-compatible provider already carries its connection's name.
+const namesProvider = (c) => c.provider === COMPATIBLE + String(c.connection_name || "").toLowerCase();
+function credentialName(c) {
+  if (c.keys) return c.connection_name;
+  return c.connection_name && !namesProvider(c) ? `${c.connection_name} · ${c.display_name}` : c.display_name;
+}
+const credentialDetail = (c) => !c.keys ? "" : c.keys.length === 1 ? c.keys[0].display_name : `${c.keys.length} 个密钥`;
+const credentialLabel = (c) => c.keys && namesProvider(c) ? c.connection_name : `${providerLabel(c.provider)} · ${credentialName(c)}`;
+const credentialText = (c) => [providerLabel(c.provider), c.connection_name, c.display_name, ...(c.keys || []).map((key) => key.display_name)].join(" ").toLowerCase();
+const credentialBadges = (c) => (c.disabled ? ' <span class="badge err">已停用</span>' : "") + (c.unavailable ? ' <span class="badge warn">不可用</span>' : "");
 function accountName(ref, group) {
   const c = credentialMap().get(ref);
-  if (c) return `${c.provider} · ${c.display_name}`;
-  return group?.credential_labels?.[ref] || `已不存在的账号 ${ref.replace("sha256:", "").slice(0, 8)}`;
+  return c ? credentialLabel(c) : group?.credential_labels?.[ref] || `已不存在的账号 ${ref.replace("sha256:", "").slice(0, 8)}`;
 }
-const providerKey = (p) => `${p.source}|${p.provider}`;
-const SOURCE_NAMES = { "ai-providers": "接口 Key", "auth-files": "登录文件" };
-const providerName = (p) => `${p.provider}${p.source ? `（${SOURCE_NAMES[p.source] || p.source}）` : ""}`;
+function renderUnnamed(id) {
+  const count = (plugin?.credentials || []).filter((c) => c.source === "ai-providers" && !c.connection_name).length;
+  $(id).classList.toggle("hidden", !count);
+  $(id).textContent = count ? `有 ${count} 个接口 Key 只能显示密钥尾号，分组也按密钥绑定。用 cpa-team-manager v0.3.36 或更高和 CPA 8，在主端 CPA 打开一次「API Key 团队管理」页面后，这里会显示名称，以后换密钥不用再改分组。` : "";
+}
 
 function renderAccess() {
   const access = plugin?.access;
@@ -974,22 +1057,30 @@ function ruleSummary(group) {
 function renderGroups() {
   const groups = plugin?.groups || [];
   const routeName = new Map((plugin?.routes || []).map((r) => [r.id, r.name]));
-  $("groups-count").textContent = groups.length ? `${groups.length} 个` : "";
+  const query = $("groups-search").value.trim().toLowerCase();
+  const keys = new Map((plugin?.keys || []).map((k) => [k.scope, `${k.key} ${k.label}`]));
+  const rows = !query ? groups : groups.filter((g) => [g.name,
+    ...[...(g.rule?.credential_ids || []), ...(g.rule?.denied_credential_ids || [])].map((ref) => accountName(ref, g)),
+    ...[...(g.rule?.credential_providers || []), ...(g.rule?.denied_credential_providers || [])].map(providerName),
+    ...(g.route_ids || []).map((id) => routeName.get(id) || id),
+    ...(g.scopes || []).map((scope) => keys.get(scope) || "")].join(" ").toLowerCase().includes(query));
+  $("groups-count").textContent = !groups.length ? "" : query ? `${rows.length} / ${groups.length} 个` : `${groups.length} 个`;
   $("groups").innerHTML = `<tr><th>分组</th><th>模式</th><th>账号</th><th class="optional">模型</th><th>Key</th><th></th></tr>` +
-    (groups.map((g) => {
+    (rows.map((g) => {
       const summary = ruleSummary(g);
       const routes = (g.route_ids || []).map((id) => `<span class="chip">路由 ${esc(routeName.get(id) || id)}</span>`).join("");
       return `<tr>
         <td><b>${esc(g.name)}</b> ${g.disabled ? '<span class="badge err">已停用</span>' : ""}${g.override_denied_models ? ' <span class="badge accent">放开禁止模型</span>' : ""}</td>
-        <td><span class="badge">${esc(MODE_NAMES[g.routing_mode] || g.routing_mode || "普通")}</span></td>
-        <td class="small">${summary.accounts}${routes ? `<div>${routes}</div>` : ""}</td>
-        <td class="small optional">${summary.models}</td>
-        <td>${(g.scopes || []).length}</td>
+        <td data-label="模式"><span class="badge">${esc(MODE_NAMES[g.routing_mode] || g.routing_mode || "普通")}</span></td>
+        <td data-label="账号" class="small">${summary.accounts}${routes ? `<div>${routes}</div>` : ""}</td>
+        <td data-label="模型" class="small optional">${summary.models}</td>
+        <td data-label="Key">${(g.scopes || []).length}</td>
         <td class="actions"><button data-gpreview="${esc(g.id)}">预览</button><button data-gedit="${esc(g.id)}">编辑</button><button class="danger" data-gdelete="${esc(g.id)}">删除</button></td>
       </tr>`;
-    }).join("") || `<tr><td colspan="6" class="muted">${plugin?.groupsLoaded ? "还没有分组。新建一个分组，选上它能用的账号和模型，再把 Key 放进去。" : "读不到分组"}</td></tr>`);
+    }).join("") || `<tr><td colspan="6" class="muted">${groups.length ? "没有匹配的分组" : plugin?.groupsLoaded ? "还没有分组。新建一个分组，选上它能用的账号和模型，再把 Key 放进去。" : "读不到分组"}</td></tr>`);
 }
 
+$("groups-search").addEventListener("input", renderGroups);
 $("groups").addEventListener("click", async (event) => {
   const find = (id) => plugin.groups.find((g) => g.id === id);
   const edit = event.target.closest("[data-gedit]");
@@ -1016,6 +1107,7 @@ function openGroupDialog(group) {
   $("g-models").value = (rule.models || []).join("\n");
   $("g-denied-models").value = (rule.denied_models || []).join("\n");
   $("g-account-search").value = "";
+  $("g-only-selected").checked = false;
   $("g-key-search").value = "";
   // Each account or provider is "allow", "deny" or absent.
   const choice = new Map();
@@ -1025,6 +1117,7 @@ function openGroupDialog(group) {
   (rule.denied_credential_providers || []).forEach((p) => choice.set("p:" + providerKey(p), "deny"));
   editingGroup = { group, choice, scopes: new Set(group?.scopes || []) };
   renderGroupAccounts();
+  renderUnnamed("g-unnamed");
   const routes = plugin?.routes || [];
   $("g-routes-field").classList.toggle("hidden", !routes.length && !(group?.route_ids || []).length);
   const routeSet = new Set(group?.route_ids || []);
@@ -1036,15 +1129,19 @@ function openGroupDialog(group) {
   $("g-name").focus();
 }
 
-function choiceSelect(id, value) {
-  return `<select data-choice="${esc(id)}" aria-label="这个分组对它"><option value="">—</option><option value="allow" ${value === "allow" ? "selected" : ""}>可用</option><option value="deny" ${value === "deny" ? "selected" : ""}>禁用</option></select>`;
+// Ticking allows, 禁用 denies; each is undone where it was set.
+function choiceRow(id, cls, content, label) {
+  const state = editingGroup.choice.get(id) || "", deny = id.startsWith("p:") ? "全部禁用" : "禁用";
+  return `<div class="${cls}" data-choice="${esc(id)}" data-state="${state}">${content(`<input type="checkbox" data-allow ${state === "allow" ? "checked" : ""}>`)}
+    <button type="button" class="deny" data-deny aria-pressed="${state === "deny"}" aria-label="禁用 ${esc(label)}">${deny}</button></div>`;
 }
 
 function renderGroupAccounts() {
   const { choice, group } = editingGroup;
   const query = $("g-account-search").value.trim().toLowerCase();
+  const onlySelected = $("g-only-selected").checked;
   const byProvider = new Map();
-  for (const c of plugin?.credentials || []) {
+  for (const c of accountRows(choice)) {
     const key = providerKey(c);
     if (!byProvider.has(key)) byProvider.set(key, { source: c.source, provider: c.provider, items: [] });
     byProvider.get(key).items.push(c);
@@ -1056,24 +1153,45 @@ function renderGroupAccounts() {
   }
   const known = credentialMap();
   const missing = [...choice.keys()].filter((id) => !id.startsWith("p:") && !known.has(id));
+  const matches = (text) => !query || text.includes(query);
   let html = "";
   for (const [key, p] of byProvider) {
-    const items = p.items.filter((c) => !query || `${c.provider} ${c.display_name}`.toLowerCase().includes(query));
-    if (query && !items.length) continue;
-    html += `<div class="head"><span class="grow">${esc(providerName(p))} · ${p.items.length} 个账号</span>全部 ${choiceSelect("p:" + key, choice.get("p:" + key))}</div>`;
-    html += items.map((c) => `<div class="item"><span class="grow" title="${esc(c.display_name)}">${esc(c.display_name)}${c.disabled ? ' <span class="badge err">已停用</span>' : ""}${c.unavailable ? ' <span class="badge warn">不可用</span>' : ""}</span>${choiceSelect(c.ref, choice.get(c.ref))}</div>`).join("");
+    const items = p.items.filter((c) => matches(credentialText(c)) && (!onlySelected || choice.has(c.ref)));
+    if (!items.length && (query || onlySelected) && !(choice.has("p:" + key) && matches(providerName(p).toLowerCase()))) continue;
+    html += choiceRow("p:" + key, "head", (box) => `<span class="grow name">${esc(providerName(p))}</span><label title="包括以后新增的账号">${box}全部可用</label>`, `${providerName(p)} 的全部账号`);
+    html += items.map((c) => choiceRow(c.ref, "item", (box) => `<label class="grow">${box}<span class="name">${esc(credentialName(c))}${credentialDetail(c) ? ` <span class="small muted">${esc(credentialDetail(c))}</span>` : ""}${credentialBadges(c)}</span></label>`, credentialLabel(c))).join("");
   }
-  if (missing.length) {
+  const gone = missing.filter((ref) => matches(accountName(ref, group).toLowerCase()));
+  if (gone.length) {
     html += `<div class="head"><span class="grow">主端 CPA 里已不存在的账号</span></div>` +
-      missing.map((ref) => `<div class="item"><span class="grow">${esc(accountName(ref, group))}</span>${choiceSelect(ref, choice.get(ref))}</div>`).join("");
+      gone.map((ref) => choiceRow(ref, "item", (box) => `<label class="grow">${box}<span class="name">${esc(accountName(ref, group))}</span></label>`, accountName(ref, group))).join("");
   }
-  $("g-accounts").innerHTML = html || `<div class="item muted">${(plugin?.credentials || []).length ? "没有匹配的账号" : "读不到主端 CPA 的账号"}</div>`;
+  $("g-accounts").innerHTML = html || `<div class="item muted">${(plugin?.credentials || []).length ? (onlySelected && !query ? "还没有选账号" : "没有匹配的账号") : "读不到主端 CPA 的账号"}</div>`;
+  renderChoiceCount();
+}
+function renderChoiceCount() {
+  const values = [...editingGroup.choice.values()];
+  const allowed = values.filter((value) => value === "allow").length;
+  $("g-accounts-count").textContent = `可用 ${allowed} 项` + (values.length > allowed ? `，禁用 ${values.length - allowed} 项` : "");
 }
 $("g-account-search").addEventListener("input", renderGroupAccounts);
+$("g-only-selected").addEventListener("change", renderGroupAccounts);
+function setChoice(row, value) {
+  if (value) editingGroup.choice.set(row.dataset.choice, value); else editingGroup.choice.delete(row.dataset.choice);
+  row.dataset.state = value;
+  row.querySelector("[data-allow]").checked = value === "allow";
+  row.querySelector("[data-deny]").setAttribute("aria-pressed", String(value === "deny"));
+  renderChoiceCount();
+}
 $("g-accounts").addEventListener("change", (event) => {
-  const select = event.target.closest("[data-choice]");
-  if (!select) return;
-  if (select.value) editingGroup.choice.set(select.dataset.choice, select.value); else editingGroup.choice.delete(select.dataset.choice);
+  const box = event.target.closest("[data-allow]");
+  if (box) setChoice(box.closest("[data-choice]"), box.checked ? "allow" : "");
+});
+$("g-accounts").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-deny]");
+  if (!button) return;
+  const row = button.closest("[data-choice]");
+  setChoice(row, row.dataset.state === "deny" ? "" : "deny");
 });
 
 function keyName(k) { return `${k.label ? k.label + " · " : ""}${k.key.length > 22 ? k.key.slice(0, 12) + "…" + k.key.slice(-6) : k.key}`; }
@@ -1140,7 +1258,7 @@ async function previewGroup(group) {
   try {
     const result = await api("POST", "/api/admin/plugin/access-preview", { group_id: group.id });
     const p = result?.preview || result;
-    const chips = (list, cls) => (list || []).map((c) => `<span class="chip ${cls || ""}">${esc(c.provider)} · ${esc(c.display_name)}</span>`).join("");
+    const chips = (list, cls) => (list || []).map((c) => `<span class="chip ${cls || ""}">${esc(credentialLabel(c))}</span>`).join("");
     const providers = (list, cls) => (list || []).map((x) => `<span class="chip ${cls || ""}">全部 ${esc(providerName(x))}</span>`).join("");
     const accounts = p.credentials_restricted ? (providers(p.credential_providers) + chips(p.credentials)) || '<span class="muted">没有可用账号</span>' : "全部账号（不限）";
     const deniedAccounts = providers(p.denied_credential_providers, "deny") + chips(p.denied_credentials, "deny");
@@ -1166,26 +1284,38 @@ function accountGroups(credential) {
   const pk = providerKey(credential);
   for (const g of plugin?.groups || []) {
     const rule = g.rule || {};
-    if ((rule.credential_ids || []).includes(credential.ref)) result.push({ g, kind: "allow" });
-    else if ((rule.denied_credential_ids || []).includes(credential.ref)) result.push({ g, kind: "deny" });
+    const via = credential.keys ? "" : credential.connection_ref;
+    if ((rule.denied_credential_ids || []).includes(credential.ref)) result.push({ g, kind: "deny" });
+    else if (via && (rule.denied_credential_ids || []).includes(via)) result.push({ g, kind: "name-deny" });
+    else if ((rule.credential_ids || []).includes(credential.ref)) result.push({ g, kind: "allow" });
+    else if (via && (rule.credential_ids || []).includes(via)) result.push({ g, kind: "name" });
     else if ((rule.credential_providers || []).some((p) => providerKey(p) === pk)) result.push({ g, kind: "provider" });
     else if ((rule.denied_credential_providers || []).some((p) => providerKey(p) === pk)) result.push({ g, kind: "provider-deny" });
   }
   return result;
 }
 
+const GROUP_VIA = { provider: ["（按提供商）", "分组选了这个提供商的全部账号"], name: ["（按名称）", "分组选了这个名称下的全部密钥"] };
+// Accounts that a group names on their own keep their own row.
+function groupedRefs() {
+  return new Set((plugin?.groups || []).flatMap((g) => [...(g.rule?.credential_ids || []), ...(g.rule?.denied_credential_ids || [])]));
+}
 function renderAccounts() {
   const credentials = plugin?.credentials || [];
   const query = $("accounts-search").value.trim().toLowerCase();
   $("accounts-count").textContent = credentials.length ? `${credentials.length} 个` : "";
-  const rows = credentials.map((c) => ({ c, groups: accountGroups(c) }))
-    .filter(({ c, groups }) => !query || `${c.provider} ${c.display_name} ${groups.map((x) => x.g.name).join(" ")}`.toLowerCase().includes(query));
+  const rows = accountRows(groupedRefs()).map((c) => ({ c, groups: accountGroups(c) }))
+    .filter(({ c, groups }) => !query || `${credentialText(c)} ${groups.map((x) => x.g.name).join(" ")}`.toLowerCase().includes(query));
+  renderUnnamed("accounts-unnamed");
   $("accounts").innerHTML = `<tr><th>账号</th><th>提供商</th><th>状态</th><th>所在分组</th><th></th></tr>` +
     (rows.map(({ c, groups }) => `<tr>
-      <td>${esc(c.display_name)}</td>
-      <td><span class="chip">${esc(providerName(c))}</span></td>
-      <td>${c.disabled ? '<span class="badge err">已停用</span>' : c.unavailable ? '<span class="badge warn">不可用</span>' : '<span class="badge ok">正常</span>'}</td>
-      <td>${groups.map(({ g, kind }) => `<span class="chip ${kind.includes("deny") ? "deny" : ""}" title="${kind.startsWith("provider") ? "分组选了这个提供商的全部账号" : ""}">${kind.includes("deny") ? "禁 " : ""}${esc(g.name)}${kind.startsWith("provider") ? "（按提供商）" : ""}</span>`).join("") || '<span class="muted">—</span>'}</td>
+      <td><b>${esc(credentialName(c))}</b>${credentialDetail(c) ? `<div class="small muted">${esc(credentialDetail(c))}</div>` : ""}</td>
+      <td data-label="提供商"><span class="chip">${esc(providerName(c))}</span></td>
+      <td data-label="状态">${credentialBadges(c) || '<span class="badge ok">正常</span>'}</td>
+      <td data-label="所在分组">${groups.map(({ g, kind }) => {
+        const [note, title] = GROUP_VIA[kind.replace("-deny", "")] || ["", ""];
+        return `<span class="chip ${kind.includes("deny") ? "deny" : ""}" title="${title}">${kind.includes("deny") ? "禁 " : ""}${esc(g.name)}${note}</span>`;
+      }).join("") || '<span class="muted">—</span>'}</td>
       <td class="actions"><button data-aedit="${esc(c.ref)}">调整分组</button></td></tr>`).join("") ||
       `<tr><td colspan="5" class="muted">${credentials.length ? "没有匹配的账号" : "读不到主端 CPA 的账号"}</td></tr>`);
 }
@@ -1196,13 +1326,14 @@ $("accounts").addEventListener("click", (event) => {
   if (!edit) return;
   const credential = credentialMap().get(edit.dataset.aedit);
   editingAccount = credential;
-  $("account-dialog-title").textContent = `调整分组 · ${credential.provider} · ${credential.display_name}`;
+  $("account-dialog-title").textContent = `调整分组 · ${credentialLabel(credential)}`;
   $("account-groups").innerHTML = (plugin?.groups || []).map((g) => {
     const rule = g.rule || {};
     const byProvider = (rule.credential_providers || []).some((p) => providerKey(p) === providerKey(credential));
     const checked = (rule.credential_ids || []).includes(credential.ref);
     const denied = (rule.denied_credential_ids || []).includes(credential.ref);
-    return `<label class="item"><input type="checkbox" data-group="${esc(g.id)}" ${checked ? "checked" : ""}><span class="grow">${esc(g.name)} <span class="muted small">${esc(MODE_NAMES[g.routing_mode] || "")}</span>${byProvider ? ' <span class="small muted">已按提供商包含</span>' : ""}${denied ? ' <span class="small" style="color:var(--err)">这个分组禁用了它，勾选后改为可用</span>' : ""}</span></label>`;
+    const byName = !credential.keys && !!credential.connection_ref && (rule.credential_ids || []).includes(credential.connection_ref);
+    return `<label class="item"><input type="checkbox" data-group="${esc(g.id)}" ${checked ? "checked" : ""}><span class="grow">${esc(g.name)} <span class="muted small">${esc(MODE_NAMES[g.routing_mode] || "")}</span>${byProvider ? ' <span class="small muted">已按提供商包含</span>' : ""}${byName ? ' <span class="small muted">已按名称包含</span>' : ""}${denied ? ' <span class="small" style="color:var(--err)">这个分组禁用了它，勾选后改为可用</span>' : ""}</span></label>`;
   }).join("") || '<div class="item muted">还没有分组，先到「分组规则」里新建</div>';
   showError("account-dialog-error", "");
   $("account-dialog").showModal();
@@ -1269,7 +1400,7 @@ async function saveCaps(list) {
 
 function capAccountName(ref) {
   const c = credentialMap().get(ref);
-  return c ? `${c.provider} · ${c.display_name}` : `账号 ${String(ref).replace("sha256:", "").slice(0, 8)}`;
+  return c ? credentialLabel(c) : `账号 ${String(ref).replace("sha256:", "").slice(0, 8)}`;
 }
 
 function capNotices() {
@@ -1341,10 +1472,10 @@ function renderCaps() {
         (refs.length > 3 ? `<span class="small muted">等 ${refs.length} 个</span>` : "");
       return `<tr>
         <td><b>${esc(c.name)}</b></td>
-        <td class="small optional">${accounts || '<span class="muted">未选账号</span>'}</td>
-        <td>${money(c.limit_usd)}<div class="small muted" style="white-space:nowrap">到 ${money(stopAt)} 停</div></td>
-        <td>${capSpendCell(s, shared[c.id], tone, ratio)}</td>
-        <td>${capState(c, s)}</td>
+        <td data-label="账号" class="small optional">${accounts || '<span class="muted">未选账号</span>'}</td>
+        <td data-label="上限">${money(c.limit_usd)}<div class="small muted" style="white-space:nowrap">到 ${money(stopAt)} 停</div></td>
+        <td data-label="本周期已用">${capSpendCell(s, shared[c.id], tone, ratio)}</td>
+        <td data-label="状态">${capState(c, s)}</td>
         <td class="actions"><button data-calibrate="${esc(c.id)}">校准</button><button data-capedit="${esc(c.id)}">编辑</button><button class="danger" data-capdelete="${esc(c.id)}">删除</button></td>
       </tr>`;
     }).join("") || `<tr><td colspan="6" class="muted">还没有消费上限。</td></tr>`);
@@ -1390,7 +1521,7 @@ function renderCapAccounts() {
   const query = $("cap-account-search").value.trim().toLowerCase();
   const byProvider = new Map();
   for (const c of plugin?.credentials || []) {
-    if (query && !`${c.provider} ${c.display_name}`.toLowerCase().includes(query)) continue;
+    if (query && !credentialText(c).includes(query)) continue;
     const key = providerKey(c);
     if (!byProvider.has(key)) byProvider.set(key, { source: c.source, provider: c.provider, items: [] });
     byProvider.get(key).items.push(c);
@@ -1402,7 +1533,7 @@ function renderCapAccounts() {
   let html = "";
   for (const p of byProvider.values()) {
     html += `<div class="head"><span class="grow">${esc(providerName(p))} · ${p.items.length} 个账号</span></div>`;
-    html += p.items.map((c) => item(c.ref, c.display_name, c.disabled ? ' <span class="badge err">已停用</span>' : "")).join("");
+    html += p.items.map((c) => item(c.ref, credentialName(c), c.disabled ? ' <span class="badge err">已停用</span>' : "")).join("");
   }
   const known = credentialMap();
   const missing = [...refs].filter((ref) => !known.has(ref));
