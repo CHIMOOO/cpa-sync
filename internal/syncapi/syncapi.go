@@ -120,6 +120,7 @@ type FollowerStatus struct {
 	Report
 	RemoteAddr string    `json:"remote_addr"`
 	LastSeen   time.Time `json:"last_seen"`
+	Removed    bool      `json:"removed,omitempty"`
 }
 
 // PluginSections splits a plugin document into its sections, leaving out the

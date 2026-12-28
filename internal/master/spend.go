@@ -130,8 +130,14 @@ func (m *Master) receiveSpend(w http.ResponseWriter, r *http.Request) {
 	if report.At.IsZero() || report.At.After(now) {
 		report.At = now
 	}
-	m.touchFollower(node, r)
+	m.mu.Lock()
+	if !m.touchFollowerLocked(node, r) {
+		m.mu.Unlock()
+		web.Error(w, http.StatusForbidden, followerRemoved)
+		return
+	}
 	m.spendBook.Report(report, now)
+	m.mu.Unlock()
 
 	reply := syncapi.SpendReply{At: now, Caps: []syncapi.SpendRemote{}}
 	if report.Supported {

@@ -77,7 +77,20 @@ func New(cfg *config.Config, version string, installer []byte) (*Master, error) 
 		return nil, fmt.Errorf("read revisions: %w", err)
 	}
 	m.latest = latest
-	_ = state.ReadJSON(m.followersPath(), &m.followers)
+	if err := state.ReadJSON(m.followersPath(), &m.followers); err != nil {
+		return nil, fmt.Errorf("read followers: %w", err)
+	}
+	if m.followers == nil {
+		m.followers = map[string]*syncapi.FollowerStatus{}
+	}
+	for node, status := range m.followers {
+		if status == nil {
+			delete(m.followers, node)
+		} else if status.Removed {
+			// Finish an interrupted removal before accepting reports.
+			m.spendBook.Forget(node)
+		}
+	}
 	return m, nil
 }
 
@@ -282,6 +295,7 @@ func (m *Master) Handler(auth *web.Auth) http.Handler {
 	mux.HandleFunc("/api/admin/status", auth.Require(m.adminStatus))
 	mux.HandleFunc("/api/admin/collect", auth.Require(m.adminCollect))
 	mux.HandleFunc("/api/admin/followers/forget", auth.Require(m.adminForgetFollower))
+	mux.HandleFunc("/api/admin/followers/restore", auth.Require(m.adminRestoreFollower))
 	mux.HandleFunc("/api/admin/keys", auth.Require(m.adminKeys))
 	mux.HandleFunc("/api/admin/keys/batch", auth.Require(m.adminBatchKeys))
 	mux.HandleFunc("/api/admin/keys/reveal", auth.Require(m.adminRevealKey))
@@ -316,7 +330,6 @@ func (m *Master) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	m.touchFollower(node, r)
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 	wait, _ := strconv.Atoi(r.URL.Query().Get("wait"))
 	wait = max(0, min(wait, 60))
@@ -324,6 +337,11 @@ func (m *Master) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 	defer deadline.Stop()
 	for {
 		m.mu.Lock()
+		if !m.touchFollowerLocked(node, r) {
+			m.mu.Unlock()
+			web.Error(w, http.StatusForbidden, followerRemoved)
+			return
+		}
 		latest, changed := m.latest, m.changed
 		m.mu.Unlock()
 		if latest == nil && wait == 0 {
@@ -366,16 +384,20 @@ func revisionOf(s *syncapi.Snapshot) int64 {
 	return s.Revision
 }
 
-func (m *Master) touchFollower(node string, r *http.Request) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+const followerRemoved = "本节点已被移除，请在主端「概览」中取消移除"
+
+func (m *Master) touchFollowerLocked(node string, r *http.Request) bool {
 	status := m.followers[node]
 	if status == nil {
 		status = &syncapi.FollowerStatus{Report: syncapi.Report{Node: node, Status: syncapi.StatusWaiting}}
 		m.followers[node] = status
 	}
+	if status.Removed {
+		return false
+	}
 	status.LastSeen = time.Now().UTC()
 	status.RemoteAddr = r.RemoteAddr
+	return true
 }
 
 func (m *Master) receiveReport(w http.ResponseWriter, r *http.Request) {
@@ -401,14 +423,19 @@ func (m *Master) receiveReport(w http.ResponseWriter, r *http.Request) {
 	report.Node = node
 	m.mu.Lock()
 	previous := m.followers[node]
-	status := &syncapi.FollowerStatus{Report: report, RemoteAddr: r.RemoteAddr, LastSeen: time.Now().UTC()}
-	m.followers[node] = status
-	snapshot := map[string]*syncapi.FollowerStatus{}
-	for key, value := range m.followers {
-		snapshot[key] = value
+	if previous != nil && previous.Removed {
+		m.mu.Unlock()
+		web.Error(w, http.StatusForbidden, followerRemoved)
+		return
 	}
+	m.followers[node] = &syncapi.FollowerStatus{Report: report, RemoteAddr: r.RemoteAddr, LastSeen: time.Now().UTC()}
+	// Serialize writes with removal so an older report cannot undo it on disk.
+	err = state.WriteJSON(m.followersPath(), m.followers)
 	m.mu.Unlock()
-	_ = state.WriteJSON(m.followersPath(), snapshot)
+	if err != nil {
+		web.Error(w, http.StatusInternalServerError, "保存节点状态失败")
+		return
+	}
 	if previous == nil || previous.Status != report.Status || previous.AppliedRevision != report.AppliedRevision || previous.Message != report.Message {
 		level := "info"
 		if report.Status == syncapi.StatusError {
@@ -457,7 +484,12 @@ func (m *Master) adminStatus(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	latest := m.latest
 	rows := make([]followerRow, 0, len(m.followers))
+	removed := []string{}
 	for _, status := range m.followers {
+		if status.Removed {
+			removed = append(removed, status.Node)
+			continue
+		}
 		copied := *status
 		rows = append(rows, followerRow{
 			FollowerStatus: &copied,
@@ -468,6 +500,7 @@ func (m *Master) adminStatus(w http.ResponseWriter, r *http.Request) {
 	lastCollect, lastError, plugin := m.lastCollect, m.lastError, m.plugin
 	m.mu.Unlock()
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Node < rows[j].Node })
+	sort.Strings(removed)
 
 	var latestSummary *syncapi.Summary
 	if latest != nil {
@@ -484,26 +517,27 @@ func (m *Master) adminStatus(w http.ResponseWriter, r *http.Request) {
 		publicURL = scheme + "://" + r.Host
 	}
 	web.JSON(w, http.StatusOK, map[string]any{
-		"mode":            config.ModeMaster,
-		"node":            m.cfg.NodeName,
-		"version":         m.version,
-		"cpa_url":         cpaURL,
-		"cpa_configured":  m.cpa.Configured(),
-		"share":           m.cfg.ShareSettings(),
-		"plugin_id":       m.cfg.CPA.PluginID,
-		"plugin":          plugin,
-		"latest":          latestSummary,
-		"last_collect":    lastCollect,
-		"last_error":      lastError,
-		"interval":        m.cfg.Master.CollectInterval.D().String(),
-		"followers":       rows,
-		"revisions":       m.revisions.Summaries(30),
-		"events":          m.events.Recent(60),
-		"public_url":      publicURL,
-		"install_master":  installCommand(publicURL, "master", ""),
-		"install_command": installCommand(publicURL, "follower", m.cfg.SyncSecret),
-		"strip":           m.cfg.Master.Strip,
-		"spend":           m.spendView(),
+		"mode":              config.ModeMaster,
+		"node":              m.cfg.NodeName,
+		"version":           m.version,
+		"cpa_url":           cpaURL,
+		"cpa_configured":    m.cpa.Configured(),
+		"share":             m.cfg.ShareSettings(),
+		"plugin_id":         m.cfg.CPA.PluginID,
+		"plugin":            plugin,
+		"latest":            latestSummary,
+		"last_collect":      lastCollect,
+		"last_error":        lastError,
+		"interval":          m.cfg.Master.CollectInterval.D().String(),
+		"followers":         rows,
+		"removed_followers": removed,
+		"revisions":         m.revisions.Summaries(30),
+		"events":            m.events.Recent(60),
+		"public_url":        publicURL,
+		"install_master":    installCommand(publicURL, "master", ""),
+		"install_command":   installCommand(publicURL, "follower", m.cfg.SyncSecret),
+		"strip":             m.cfg.Master.Strip,
+		"spend":             m.spendView(),
 	})
 }
 
@@ -529,21 +563,58 @@ func (m *Master) adminCollect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *Master) adminForgetFollower(w http.ResponseWriter, r *http.Request) {
+	m.setFollowerRemoved(w, r, true)
+}
+
+func (m *Master) adminRestoreFollower(w http.ResponseWriter, r *http.Request) {
+	m.setFollowerRemoved(w, r, false)
+}
+
+func (m *Master) setFollowerRemoved(w http.ResponseWriter, r *http.Request, removed bool) {
+	if r.Method != http.MethodPost {
+		web.Error(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
 	var body struct {
 		Node string `json:"node"`
 	}
-	if err := web.ReadJSON(r, &body); err != nil || body.Node == "" {
+	if err := web.ReadJSON(r, &body); err != nil || !validNodeName(body.Node) {
 		web.Error(w, http.StatusBadRequest, "node is required")
 		return
 	}
 	m.mu.Lock()
-	delete(m.followers, body.Node)
-	snapshot := map[string]*syncapi.FollowerStatus{}
-	for key, value := range m.followers {
-		snapshot[key] = value
+	previous := m.followers[body.Node]
+	if !removed && (previous == nil || !previous.Removed) {
+		m.mu.Unlock()
+		web.Error(w, http.StatusNotFound, "该节点不在已移除列表中")
+		return
+	}
+	status := syncapi.FollowerStatus{Report: syncapi.Report{Node: body.Node, Status: syncapi.StatusWaiting}}
+	if previous != nil {
+		status = *previous
+	}
+	status.Removed = removed
+	status.LastSeen = time.Time{}
+	m.followers[body.Node] = &status
+	if err := state.WriteJSON(m.followersPath(), m.followers); err != nil {
+		if previous == nil {
+			delete(m.followers, body.Node)
+		} else {
+			m.followers[body.Node] = previous
+		}
+		m.mu.Unlock()
+		web.Error(w, http.StatusInternalServerError, "保存节点状态失败："+err.Error())
+		return
+	}
+	action := "取消移除"
+	if removed {
+		action = "移除"
+		m.spendBook.Forget(body.Node)
+		// Wake pending snapshot polls to recheck the node before serving data.
+		close(m.changed)
+		m.changed = make(chan struct{})
 	}
 	m.mu.Unlock()
-	_ = state.WriteJSON(m.followersPath(), snapshot)
-	m.spendBook.Forget(body.Node)
+	m.events.Add("info", "管理页%s内网节点 %s", action, body.Node)
 	web.JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -91,7 +91,9 @@
   .group-select { display: flex; gap: 6px; align-items: baseline; cursor: pointer; overflow-wrap: anywhere; }
   .group-select input { flex: none; margin: 0; accent-color: var(--accent); }
   #groups tr:has([data-select-group]:checked) { background: var(--accent-soft); }
-  #groups .chip, #gb-targets { overflow-wrap: anywhere; }
+  #groups .chip, #followers td, #removed-list, #gb-targets { overflow-wrap: anywhere; }
+  #removed-nodes { margin-top: 10px; }
+  #removed-list .row { padding: 6px 0; justify-content: space-between; border-bottom: 1px solid var(--line); }
   #group-batch-form { display: flex; flex-direction: column; max-height: calc(90dvh - 34px); }
   #group-batch-form > :not(#gb-accounts) { flex: none; }
   #group-batch-form .foot { position: static; margin-top: 0; }
@@ -208,6 +210,10 @@
         <section>
           <h2>内网节点<span class="grow"></span><button id="collect">立即读取主端 CPA</button></h2>
           <div class="scroll"><table id="followers" class="stack"></table></div>
+          <details id="removed-nodes" class="hidden" open>
+            <summary id="removed-count"></summary>
+            <div id="removed-list"></div>
+          </details>
           <details style="margin-top:10px">
             <summary>添加内网节点</summary>
             <p class="small muted">在内网服务器上以 root 运行下面这行命令。程序从本主端下载，内网机器不需要访问 GitHub；内网节点只向主端发起连接，不需要开放入站端口。装好后打开内网节点的页面，在「设置」里填写内网 CPA 的地址和管理密钥（也可以在命令最后加 <code>--cpa-key '管理密钥'</code> 一次填好）。</p>
@@ -753,17 +759,28 @@ function renderMaster(s) {
       <td data-label="说明" class="small">${esc(f.message || "")}${(f.warnings || []).map((w) => `<div class="muted">⚠ ${esc(w)}</div>`).join("")}</td>
       <td class="actions"><button class="danger" data-forget="${esc(f.node)}">移除</button></td></tr>`).join("") ||
       `<tr><td colspan="7" class="muted">还没有内网节点。展开下面的「添加内网节点」获取安装命令。</td></tr>`);
+  const removed = s.removed_followers || [];
+  $("removed-nodes").classList.toggle("hidden", !removed.length);
+  $("removed-count").textContent = `已移除的节点（${removed.length}）`;
+  $("removed-list").innerHTML = removed.map((node) => `<div class="row"><b>${esc(node)}</b><button data-restore="${esc(node)}">取消移除</button></div>`).join("");
   $("install-command").textContent = s.install_command;
   $("revisions").innerHTML = `<tr><th>版本</th><th>时间</th><th>Key</th><th>变化</th></tr>` + ((s.revisions || []).map((r) =>
     `<tr><td><b>#${esc(r.revision)}</b></td><td data-label="时间">${time(r.created_at)}</td><td data-label="Key">${esc(r.api_key_count)}</td><td data-label="变化" class="small">${describeChanges(r.changes, r)}${r.plugin_note ? `<div class="muted">${esc(r.plugin_note)}</div>` : ""}</td></tr>`).join("") ||
     `<tr><td colspan="4" class="muted">还没有版本</td></tr>`);
 }
-$("followers").addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-forget]");
+$("master-overview").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-forget], [data-restore]");
   if (!button) return;
-  if (!confirm(`从列表移除节点 ${button.dataset.forget}？节点仍在运行的话会重新出现。`)) return;
-  await api("POST", "/api/admin/followers/forget", { node: button.dataset.forget }).catch((error) => toast("err", error.message));
-  refresh();
+  const { forget, restore } = button.dataset;
+  const node = forget || restore;
+  if (forget && !confirm(`移除节点「${node}」？主端将停止向它同步配置，并从共享消费中移除它的金额。取消移除后可重新连接。`)) return;
+  button.disabled = true;
+  try {
+    await api("POST", `/api/admin/followers/${forget ? "forget" : "restore"}`, { node });
+    toast("ok", forget ? `已移除节点「${node}」` : `已取消移除「${node}」，等待节点重新连接`);
+    await refresh();
+  } catch (error) { toast("err", error.message); }
+  finally { button.disabled = false; }
 });
 
 function renderFollower(s) {
