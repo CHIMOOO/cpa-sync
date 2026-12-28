@@ -88,6 +88,35 @@
   .picklist [data-state=allow] { background: var(--accent-soft); }
   .picklist [data-state=deny] .name { text-decoration: line-through; color: var(--muted); }
   #g-accounts { max-height: 320px; }
+  .group-select { display: flex; gap: 6px; align-items: baseline; cursor: pointer; overflow-wrap: anywhere; }
+  .group-select input { flex: none; margin: 0; accent-color: var(--accent); }
+  #groups tr:has([data-select-group]:checked) { background: var(--accent-soft); }
+  #groups .chip, #gb-targets { overflow-wrap: anywhere; }
+  #group-batch-form { display: flex; flex-direction: column; max-height: calc(90dvh - 34px); }
+  #group-batch-form > :not(#gb-accounts) { flex: none; }
+  #group-batch-form .foot { position: static; margin-top: 0; }
+  #gb-targets { max-height: 72px; overflow: auto; margin-bottom: 12px; }
+  #gb-accounts { min-height: 98px; max-height: min(46vh, 460px); }
+  #gb-accounts .head { overflow-wrap: anywhere; }
+  #gb-accounts .item { padding: 8px 10px; }
+  #gb-accounts .grow { white-space: normal; overflow-wrap: anywhere; }
+  .batch-actions { flex: none; display: grid; grid-template-columns: repeat(3, 54px) 76px; }
+  .batch-actions label { position: relative; }
+  .batch-actions input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .batch-actions span { width: 100%; text-align: center; font-size: 12px; padding: 4px 0; color: var(--muted); border: 1px solid var(--line); }
+  .batch-actions label + label { margin-left: -1px; }
+  .batch-actions label:first-child span { border-radius: 6px 0 0 6px; }
+  .batch-actions label:last-child span { border-radius: 0 6px 6px 0; }
+  .batch-actions input:checked + span { background: var(--chip); color: var(--text); font-weight: 600; }
+  .batch-actions input[value=allow]:checked + span { background: var(--ok-bg); color: var(--ok); }
+  .batch-actions input[value=deny]:checked + span { background: var(--err-bg); color: var(--err); }
+  .batch-actions input[value=clear]:checked + span { background: var(--accent-soft); color: var(--accent); }
+  .batch-actions input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .batch-actions input:disabled { cursor: default; }
+  .batch-actions input:disabled + span { opacity: .45; }
+  #gb-summary { margin-right: auto; }
+  #gb-save { min-width: 78px; }
+  #gb-error { overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
   .switch { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; cursor: pointer; }
   .switch input { margin-top: 4px; }
   .notice { padding: 9px 12px; border-radius: 8px; margin: 8px 0; }
@@ -140,6 +169,10 @@
     .stack td.actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; }
     .stack td.actions button { margin-left: 0; }
     .toolbar input[type=search] { max-width: none; }
+    #group-tools input[type=search], #gb-summary { flex-basis: 100%; }
+    #gb-accounts .item { flex-direction: column; align-items: stretch; gap: 5px; }
+    .batch-actions { grid-template-columns: repeat(3, 1fr) 1.5fr; }
+    .batch-actions span { padding: 7px 0; }
   }
 </style>
 </head>
@@ -218,7 +251,13 @@
       </section>
       <section>
         <h2>分组<span id="groups-count" class="muted small"></span><span class="grow"></span><button class="primary" id="add-group">新建分组</button></h2>
-        <div class="toolbar"><input type="search" id="groups-search" placeholder="搜索分组、账号名称、Key、备注"></div>
+        <div class="toolbar" id="group-tools">
+          <input type="search" id="groups-search" placeholder="搜索分组、账号名称、Key、备注">
+          <label class="group-select"><input type="checkbox" id="groups-all" disabled>全选当前结果</label>
+          <button id="batch-accounts" disabled>批量调整账号</button>
+          <span id="groups-selected" class="small muted" role="status"></span>
+          <button class="link small hidden" id="groups-clear">清空选择</button>
+        </div>
         <div class="scroll"><table id="groups" class="stack"></table></div>
         <p class="small muted">分组规则改的是主端插件，保存后几秒内同步到所有内网节点。账号是各台 CPA 自己的登录凭证：内网 CPA 要有同名的账号文件，规则才会在内网生效，否则内网节点的同步结果里会提示缺少哪些账号。</p>
       </section>
@@ -436,6 +475,27 @@
   </form>
 </dialog>
 
+<dialog id="group-batch-dialog" class="wide" aria-labelledby="gb-title">
+  <form id="group-batch-form" method="dialog">
+    <h3 id="gb-title">批量调整账号 <span id="gb-count" class="small muted"></span></h3>
+    <div id="gb-targets"></div>
+    <div class="toolbar">
+      <input type="search" id="gb-search" placeholder="搜索账号名称、提供商" aria-label="搜索批量调整的账号">
+      <label class="group-select small"><input type="checkbox" id="gb-only-changed">只看改动</label>
+    </div>
+    <div id="gb-accounts" class="picklist"></div>
+    <p class="hint">取消勾选只清除账号的直接授权和禁用，其他规则仍可能允许该账号。</p>
+    <div class="foot">
+      <div class="notice err hidden" id="gb-error" role="alert"></div>
+      <div class="row">
+        <span class="small muted" id="gb-summary" role="status"></span>
+        <button type="button" id="gb-cancel" data-close="group-batch-dialog">取消</button>
+        <button type="submit" class="primary" id="gb-save" disabled>保存</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="account-dialog" aria-labelledby="account-dialog-title">
   <form id="account-form" method="dialog">
     <h3 id="account-dialog-title">调整分组</h3>
@@ -518,6 +578,8 @@ const TABS = {
 const MODE_NAMES = { ordinary: "普通", exclusive: "唯一", common: "通用" };
 let status = null, keysData = null, plugin = null, editingKey = null, editingGroup = null, editingAccount = null, timer = null, tab = "overview";
 let capsData = null, editingCap = null, calibratingCap = null;
+const selectedGroups = new Set();
+let groupBatch = null;
 
 async function api(method, path, body) {
   const options = { method, headers: {}, credentials: "same-origin" };
@@ -962,7 +1024,10 @@ async function loadPlugin() {
     access: value(3, "access_control", null),
     keys: value(4, "keys", []),
     groupsLoaded: results[0].status === "fulfilled",
+    credentialsLoaded: results[1].status === "fulfilled",
   };
+  const groupIDs = new Set(plugin.groups.map((g) => g.id));
+  for (const id of selectedGroups) if (!groupIDs.has(id)) selectedGroups.delete(id);
   if (results[4].status === "fulfilled") keysData = results[4].value;
   showError("plugin-error", errors.length ? "读取主端插件失败 · " + errors.join("；") : "");
   renderAccess();
@@ -1003,6 +1068,15 @@ function accountRows(chosen) {
     return !connection || connection.keys.length > 1 || chosen.has(c.ref);
   });
   return [...connections.values(), ...single];
+}
+function groupAccountsByProvider(accounts) {
+  const byProvider = new Map();
+  for (const c of accounts) {
+    const key = providerKey(c);
+    if (!byProvider.has(key)) byProvider.set(key, { source: c.source, provider: c.provider, items: [] });
+    byProvider.get(key).items.push(c);
+  }
+  return byProvider;
 }
 // An OpenAI-compatible provider already carries its connection's name.
 const namesProvider = (c) => c.provider === COMPATIBLE + String(c.connection_name || "").toLowerCase();
@@ -1070,7 +1144,8 @@ function renderGroups() {
       const summary = ruleSummary(g);
       const routes = (g.route_ids || []).map((id) => `<span class="chip">路由 ${esc(routeName.get(id) || id)}</span>`).join("");
       return `<tr>
-        <td><b>${esc(g.name)}</b> ${g.disabled ? '<span class="badge err">已停用</span>' : ""}${g.override_denied_models ? ' <span class="badge accent">放开禁止模型</span>' : ""}</td>
+        <td><label class="group-select"><input type="checkbox" data-select-group="${esc(g.id)}" ${selectedGroups.has(g.id) ? "checked" : ""}><b>${esc(g.name)}</b></label>
+          ${g.disabled ? '<span class="badge err">已停用</span>' : ""}${g.override_denied_models ? ' <span class="badge accent">放开禁止模型</span>' : ""}</td>
         <td data-label="模式"><span class="badge">${esc(MODE_NAMES[g.routing_mode] || g.routing_mode || "普通")}</span></td>
         <td data-label="账号" class="small">${summary.accounts}${routes ? `<div>${routes}</div>` : ""}</td>
         <td data-label="模型" class="small optional">${summary.models}</td>
@@ -1078,8 +1153,36 @@ function renderGroups() {
         <td class="actions"><button data-gpreview="${esc(g.id)}">预览</button><button data-gedit="${esc(g.id)}">编辑</button><button class="danger" data-gdelete="${esc(g.id)}">删除</button></td>
       </tr>`;
     }).join("") || `<tr><td colspan="6" class="muted">${groups.length ? "没有匹配的分组" : plugin?.groupsLoaded ? "还没有分组。新建一个分组，选上它能用的账号和模型，再把 Key 放进去。" : "读不到分组"}</td></tr>`);
+  renderGroupSelection();
 }
 
+function renderGroupSelection() {
+  const visible = $("groups").querySelectorAll("[data-select-group]");
+  const checked = $("groups").querySelectorAll("[data-select-group]:checked").length;
+  $("groups-all").disabled = !visible.length;
+  $("groups-all").checked = !!visible.length && checked === visible.length;
+  $("groups-all").indeterminate = checked > 0 && checked < visible.length;
+  $("groups-selected").textContent = selectedGroups.size ? `已选 ${selectedGroups.size} 个分组` : "";
+  $("groups-clear").classList.toggle("hidden", !selectedGroups.size);
+  $("batch-accounts").disabled = !selectedGroups.size || !plugin?.credentialsLoaded;
+}
+function selectGroup(box, checked) {
+  box.checked = checked;
+  if (checked) selectedGroups.add(box.dataset.selectGroup); else selectedGroups.delete(box.dataset.selectGroup);
+}
+$("groups").addEventListener("change", (event) => {
+  if (!event.target.matches("[data-select-group]")) return;
+  selectGroup(event.target, event.target.checked);
+  renderGroupSelection();
+});
+$("groups-all").addEventListener("change", (event) => {
+  for (const box of $("groups").querySelectorAll("[data-select-group]")) selectGroup(box, event.target.checked);
+  renderGroupSelection();
+});
+$("groups-clear").addEventListener("click", () => {
+  selectedGroups.clear();
+  renderGroups();
+});
 $("groups-search").addEventListener("input", renderGroups);
 $("groups").addEventListener("click", async (event) => {
   const find = (id) => plugin.groups.find((g) => g.id === id);
@@ -1096,6 +1199,132 @@ $("groups").addEventListener("click", async (event) => {
   }
 });
 $("add-group").addEventListener("click", () => openGroupDialog(null));
+
+/* ---------- batch group accounts ---------- */
+const BATCH_ACTIONS = { "": "不变", allow: "可用", deny: "禁用", clear: "取消勾选" };
+
+$("batch-accounts").addEventListener("click", () => {
+  const groups = plugin.groups.filter((g) => selectedGroups.has(g.id));
+  if (!groups.length) return;
+  groupBatch = { groups, changes: new Map() };
+  $("gb-search").value = "";
+  $("gb-only-changed").checked = false;
+  showError("gb-error", "");
+  renderGroupBatch();
+  $("group-batch-dialog").showModal();
+  $("gb-search").focus();
+});
+
+function renderGroupBatch() {
+  const { groups } = groupBatch;
+  $("gb-count").textContent = `${groups.length} 个分组`;
+  $("gb-targets").innerHTML = groups.map((g) => `<span class="chip">${esc(g.name)}</span>`).join("");
+  // Mixed selections are informational. Only explicit changes go to the server.
+  const counts = new Map();
+  for (const group of groups) {
+    for (const [field, action] of [["credential_ids", "allow"], ["denied_credential_ids", "deny"]]) {
+      for (const ref of group.rule?.[field] || []) {
+        if (!counts.has(ref)) counts.set(ref, { allow: 0, deny: 0, group });
+        counts.get(ref)[action]++;
+      }
+    }
+  }
+  groupBatch.counts = counts;
+  // A successful group may have been the only one selecting a key directly.
+  // Keep that key visible alongside its named connection on retry.
+  const refs = new Set([...counts.keys(), ...groupBatch.changes.keys()]);
+  groupBatch.providers = groupAccountsByProvider(accountRows(refs));
+  const known = credentialMap();
+  groupBatch.missing = [...refs].filter((ref) => !known.has(ref));
+  renderBatchAccounts();
+  renderBatchSummary();
+}
+
+function renderBatchAccounts() {
+  const { changes, counts, providers, missing } = groupBatch;
+  const query = $("gb-search").value.trim().toLowerCase();
+  const onlyChanged = $("gb-only-changed").checked;
+  const matches = (ref, text) => (!onlyChanged || changes.has(ref)) && text.includes(query);
+  const item = (ref, name, c) => {
+    const current = counts.get(ref);
+    const state = current ? `可用 ${current.allow} 组 · 禁用 ${current.deny} 组` : "未单独设置";
+    const detail = c && credentialDetail(c);
+    const action = changes.get(ref) || "";
+    const options = Object.entries(BATCH_ACTIONS).map(([value, label]) => {
+      const disabled = value === "clear" ? !current && action !== value : value && !c;
+      return `<label><input type="radio" name="gb-${esc(ref)}" value="${value}" ${action === value ? "checked" : ""} ${disabled ? "disabled" : ""}><span>${label}</span></label>`;
+    }).join("");
+    return `<div class="item" data-batch-ref="${esc(ref)}">
+      <div class="grow">${esc(name)}${c ? credentialBadges(c) : ""}<div class="small muted">${detail ? esc(detail) + " · " : ""}${state}</div></div>
+      <div class="batch-actions" role="radiogroup" aria-label="${esc(name)}">${options}</div>
+    </div>`;
+  };
+  let html = "";
+  for (const p of providers.values()) {
+    const items = p.items.filter((c) => matches(c.ref, credentialText(c)));
+    if (!items.length) continue;
+    html += `<div class="head">${esc(providerName(p))}</div>` + items.map((c) => item(c.ref, credentialName(c), c)).join("");
+  }
+  const gone = missing.map((ref) => ({ ref, name: accountName(ref, counts.get(ref)?.group) }))
+    .filter(({ ref, name }) => matches(ref, name.toLowerCase()));
+  if (gone.length) html += `<div class="head">主端 CPA 里已不存在的账号</div>` + gone.map(({ ref, name }) => item(ref, name)).join("");
+  $("gb-accounts").innerHTML = html || `<div class="item muted">${onlyChanged && !changes.size ? "还没有改动" : "没有匹配的账号"}</div>`;
+}
+function renderBatchSummary() {
+  const counts = { allow: 0, deny: 0, clear: 0 };
+  for (const action of groupBatch.changes.values()) counts[action]++;
+  $("gb-summary").textContent = Object.entries(counts).map(([action, n]) => `${BATCH_ACTIONS[action]} ${n}`).join(" · ");
+  $("gb-save").disabled = !groupBatch.changes.size || groupBatch.saving;
+}
+$("gb-search").addEventListener("input", renderBatchAccounts);
+$("gb-search").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+});
+$("gb-only-changed").addEventListener("change", renderBatchAccounts);
+$("gb-accounts").addEventListener("change", (event) => {
+  const ref = event.target.closest("[data-batch-ref]").dataset.batchRef;
+  const action = event.target.value;
+  if (action) groupBatch.changes.set(ref, action); else groupBatch.changes.delete(ref);
+  if (!action && $("gb-only-changed").checked) renderBatchAccounts();
+  renderBatchSummary();
+});
+$("group-batch-dialog").addEventListener("cancel", (event) => { if (groupBatch.saving) event.preventDefault(); });
+$("group-batch-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!groupBatch.changes.size || groupBatch.saving) return;
+  const { groups, changes } = groupBatch;
+  groupBatch.saving = true;
+  $("group-batch-form").inert = true;
+  $("gb-save").textContent = "保存中…";
+  showError("gb-error", "");
+  try {
+    const result = await api("POST", "/api/admin/plugin/groups/batch", {
+      group_ids: groups.map((g) => g.id), changes: [...changes].map(([ref, action]) => ({ ref, action })),
+    });
+    const failed = groups.filter((g) => Object.hasOwn(result.failed, g.id));
+    selectedGroups.clear();
+    for (const g of failed) selectedGroups.add(g.id);
+    renderGroups();
+    refresh();
+    loadPlugin();
+    const saved = result.updated ? `已更新 ${result.updated} 个分组` : "没有分组变更";
+    if (failed.length) {
+      groupBatch.groups = failed;
+      renderGroupBatch();
+      showError("gb-error", [saved, ...failed.map((g) => `「${g.name}」保存失败：${result.failed[g.id]}`), result.warning].filter(Boolean).join("；"));
+      return;
+    }
+    $("group-batch-dialog").close();
+    toast(result.warning ? "warn" : "ok", saved + (result.warning ? `。${result.warning}` : result.updated ? "，正在同步到内网节点" : ""));
+  } catch (error) {
+    showError("gb-error", error.message);
+  } finally {
+    groupBatch.saving = false;
+    $("group-batch-form").inert = false;
+    $("gb-save").textContent = "保存";
+    renderBatchSummary();
+  }
+});
 
 function openGroupDialog(group) {
   const rule = group?.rule || {};
@@ -1140,12 +1369,7 @@ function renderGroupAccounts() {
   const { choice, group } = editingGroup;
   const query = $("g-account-search").value.trim().toLowerCase();
   const onlySelected = $("g-only-selected").checked;
-  const byProvider = new Map();
-  for (const c of accountRows(choice)) {
-    const key = providerKey(c);
-    if (!byProvider.has(key)) byProvider.set(key, { source: c.source, provider: c.provider, items: [] });
-    byProvider.get(key).items.push(c);
-  }
+  const byProvider = groupAccountsByProvider(accountRows(choice));
   for (const id of choice.keys()) {
     if (!id.startsWith("p:")) continue;
     const [source, provider] = id.slice(2).split("|");

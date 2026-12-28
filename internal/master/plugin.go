@@ -64,6 +64,11 @@ func (m *Master) pluginRoute(route pluginProxy) http.HandlerFunc {
 		if id := r.URL.Query().Get("id"); id != "" {
 			query.Set("id", id)
 		}
+		if route.suffix == "/groups" && r.Method != http.MethodGet {
+			// Don't interleave a single edit with a batch's read-modify-write.
+			m.collectMu.Lock()
+			defer m.collectMu.Unlock()
+		}
 		raw, err := m.cpa.PluginDo(r.Context(), r.Method, route.suffix, query, body)
 		if err != nil {
 			if route.tooOld != "" && routeMissing(err, r.Method == http.MethodGet) {

@@ -117,6 +117,10 @@ func (m *Master) Run(ctx context.Context) {
 func (m *Master) Collect(ctx context.Context, reason string) (bool, error) {
 	m.collectMu.Lock()
 	defer m.collectMu.Unlock()
+	return m.collectLocked(ctx, reason)
+}
+
+func (m *Master) collectLocked(ctx context.Context, reason string) (bool, error) {
 	changed, err := m.collect(ctx, reason)
 	m.mu.Lock()
 	m.lastCollect = time.Now()
@@ -281,6 +285,7 @@ func (m *Master) Handler(auth *web.Auth) http.Handler {
 	mux.HandleFunc("/api/admin/keys", auth.Require(m.adminKeys))
 	mux.HandleFunc("/api/admin/keys/batch", auth.Require(m.adminBatchKeys))
 	mux.HandleFunc("/api/admin/keys/reveal", auth.Require(m.adminRevealKey))
+	mux.HandleFunc("/api/admin/plugin/groups/batch", auth.Require(m.adminBatchGroupAccounts))
 	settings := &panel.Settings{Cfg: m.cfg, CPA: m.cpa, Events: m.events, Changed: func() {
 		_, _ = m.Collect(context.Background(), "修改 CPA 连接")
 	}}
